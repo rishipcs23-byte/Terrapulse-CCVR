@@ -313,3 +313,7 @@ def investigate_region(
         findings=findings,
         evidence_graph=graph
     )
+
+
+# Precomputed synthesis for default Bengaluru investigation
+EVIDENCE_FINDINGS_BENGALURU, EVIDENCE_GRAPH_BENGALURU = synthesize_evidence_for_location("Bengaluru")
