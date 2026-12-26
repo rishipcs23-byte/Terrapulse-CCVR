@@ -278,39 +278,237 @@ def create_report_endpoint(
 ):
     return generate_report(location_id=location_id, year_a=year_a, year_b=year_b, notes=notes or "")
 
+_TILE_IMAGE_CACHE: dict[str, bytes] = {}
+
+
+def _load_scene_image_and_bands(
+    year: int = 1985,
+    scene_id: Optional[str] = None,
+    source_url: Optional[str] = None,
+):
+    """Load the active satellite image (STAC or fallback) and compute synthesized MSI bands & LULC masks."""
+    img = None
+    resolved_url = source_url if (source_url and source_url.startswith("http")) else None
+    if not resolved_url and scene_id:
+        try:
+            from backend.services.satellite import _RAW_STAC_ITEMS
+            stac_item = _RAW_STAC_ITEMS.get(scene_id)
+            if stac_item:
+                preview_asset = stac_item.assets.get("rendered_preview") or stac_item.assets.get("visual")
+                if preview_asset and getattr(preview_asset, "href", None):
+                    resolved_url = preview_asset.href
+        except Exception:
+            pass
+
+    if resolved_url:
+        try:
+            if resolved_url in _TILE_IMAGE_CACHE:
+                img = Image.open(io.BytesIO(_TILE_IMAGE_CACHE[resolved_url])).convert("RGB")
+            else:
+                import requests as _req
+                resp = _req.get(resolved_url, timeout=10)
+                if resp.status_code == 200 and resp.content:
+                    if len(_TILE_IMAGE_CACHE) > 32:
+                        _TILE_IMAGE_CACHE.clear()
+                    _TILE_IMAGE_CACHE[resolved_url] = resp.content
+                    img = Image.open(io.BytesIO(resp.content)).convert("RGB")
+        except Exception as e:
+            print(f"Failed to fetch active STAC scene preview ({resolved_url}): {e}")
+
+    if img is None:
+        p_left = ROOT_DIR / "tile_left.jpg"
+        p_right = ROOT_DIR / "tile_right.jpg"
+        base_file = p_left if year <= 2005 else p_right
+        if base_file.exists():
+            img = Image.open(base_file).convert("RGB")
+        else:
+            img = Image.new("RGB", (400, 300), (20, 30, 40))
+
+    arr = np.array(img, dtype=np.float32)
+    if not resolved_url:
+        if year <= 1995:
+            arr[..., 1] = np.clip(arr[..., 1] * 1.15, 0, 255)
+        elif year >= 2015:
+            arr[..., 0] = np.clip(arr[..., 0] * 1.12, 0, 255)
+            arr[..., 2] = np.clip(arr[..., 2] * 1.08, 0, 255)
+
+    red = arr[..., 0] / 255.0
+    green = arr[..., 1] / 255.0
+    blue = arr[..., 2] / 255.0
+
+    veg_signal = np.clip((green - red) * 2.4 + 0.35 * green, 0.0, 1.0)
+    water_mask = np.clip((blue - np.maximum(red, green)) * 3.2, 0.0, 1.0)
+    urban_signal = np.clip((red + blue) * 0.5 - 0.3 * veg_signal, 0.0, 1.0)
+
+    b01 = np.clip(blue * 1.05 + 0.04, 0.0, 1.0)
+    b02 = blue
+    b03 = green
+    b04 = red
+    b05 = np.clip(0.55 * green + 0.45 * red, 0.0, 1.0)
+    b08 = np.clip((0.30 * green + 0.70 * veg_signal + 0.22 * red) * (1.0 - 0.88 * water_mask), 0.0, 1.0)
+    b11 = np.clip((0.55 * red + 0.45 * urban_signal + 0.12 * green) * (1.0 - 0.90 * water_mask), 0.0, 1.0)
+    b12 = np.clip((0.65 * red + 0.35 * urban_signal) * (1.0 - 0.92 * water_mask), 0.0, 1.0)
+
+    ndvi = (b08 - b04) / (b08 + b04 + 1e-5)
+    ndwi = (b03 - b08) / (b03 + b08 + 1e-5)
+    ndbi = (b11 - b08) / (b11 + b08 + 1e-5)
+
+    is_water = (water_mask > 0.25) | (ndwi > 0.08)
+    is_forest = (~is_water) & (ndvi >= 0.36)
+    is_veg = (~is_water) & (ndvi >= 0.18) & (ndvi < 0.36)
+    is_urban = (~is_water) & (~is_forest) & (~is_veg) & ((ndbi > 0.02) | ((urban_signal > 0.35) & (ndvi < 0.18)))
+    is_barren = (~is_water) & (~is_forest) & (~is_veg) & (~is_urban)
+
+    return {
+        "arr": arr,
+        "bands": {
+            "B01": b01, "B02": b02, "B03": b03, "B04": b04,
+            "B05": b05, "B08": b08, "B11": b11, "B12": b12,
+        },
+        "water_mask": water_mask,
+        "ndvi": ndvi,
+        "ndwi": ndwi,
+        "ndbi": ndbi,
+        "masks": {
+            "forest": is_forest,
+            "veg": is_veg,
+            "urban": is_urban,
+            "water": is_water,
+            "barren": is_barren,
+        },
+    }
+
+
+@app.get("/api/analysis/scene-lulc")
+def analyze_scene_lulc(
+    year: int = Query(2024),
+    loc: str = Query("bengaluru"),
+    scene_id: Optional[str] = Query(None),
+    source_url: Optional[str] = Query(None),
+    bbox: Optional[str] = Query(None),
+):
+    """Compute pixel-level LULC class statistics, NDVI, and NDWI directly from the active satellite image."""
+    import math
+    data = _load_scene_image_and_bands(year=year, scene_id=scene_id, source_url=source_url)
+    masks = data["masks"]
+    ndvi = data["ndvi"]
+    ndwi = data["ndwi"]
+    total_pixels = float(ndvi.size)
+
+    # Compute geographic area in km2 from bbox if supplied, else fallback to location preset bbox
+    total_area_km2 = 876.0
+    parsed_bbox = None
+    if bbox:
+        try:
+            parts = [float(x) for x in bbox.split(",")]
+            if len(parts) == 4:
+                parsed_bbox = parts
+        except Exception:
+            pass
+    if parsed_bbox is None:
+        loc_obj = get_location_by_id(loc)
+        if loc_obj and loc_obj.bbox:
+            parsed_bbox = loc_obj.bbox
+    if parsed_bbox and len(parsed_bbox) == 4:
+        min_lon, min_lat, max_lon, max_lat = parsed_bbox
+        mid_lat_rad = math.radians((min_lat + max_lat) / 2.0)
+        width_km = abs(max_lon - min_lon) * 111.32 * math.cos(mid_lat_rad)
+        height_km = abs(max_lat - min_lat) * 110.57
+        calc_area = width_km * height_km
+        if calc_area > 0.1:
+            total_area_km2 = round(calc_area, 1)
+
+    forest_pct = round(float(np.sum(masks["forest"])) / total_pixels * 100.0, 1)
+    veg_pct = round(float(np.sum(masks["veg"])) / total_pixels * 100.0, 1)
+    urban_pct = round(float(np.sum(masks["urban"])) / total_pixels * 100.0, 1)
+    water_pct = round(float(np.sum(masks["water"])) / total_pixels * 100.0, 1)
+    barren_pct = round(max(0.0, 100.0 - (forest_pct + veg_pct + urban_pct + water_pct)), 1)
+
+    classes = [
+        {"name": "Dense Canopy", "area_sq_km": round(total_area_km2 * forest_pct / 100.0, 1), "percentage": forest_pct, "hex_color": "#15803d"},
+        {"name": "Vegetation & Grassland", "area_sq_km": round(total_area_km2 * veg_pct / 100.0, 1), "percentage": veg_pct, "hex_color": "#4ade80"},
+        {"name": "Built-up Urban", "area_sq_km": round(total_area_km2 * urban_pct / 100.0, 1), "percentage": urban_pct, "hex_color": "#f97316"},
+        {"name": "Water Bodies", "area_sq_km": round(total_area_km2 * water_pct / 100.0, 1), "percentage": water_pct, "hex_color": "#0284c7"},
+        {"name": "Barren Soil & Agriculture", "area_sq_km": round(total_area_km2 * barren_pct / 100.0, 1), "percentage": barren_pct, "hex_color": "#eab308"},
+    ]
+
+    return {
+        "scene_id": scene_id,
+        "year": year,
+        "total_area_km2": total_area_km2,
+        "mean_ndvi": round(float(np.nanmean(ndvi)), 4),
+        "mean_ndwi": round(float(np.nanmean(ndwi)), 4),
+        "forest_coverage_pct": forest_pct,
+        "vegetation_coverage_pct": round(forest_pct + veg_pct, 1),
+        "built_up_coverage_pct": urban_pct,
+        "water_coverage_pct": water_pct,
+        "classes": classes,
+        "computation_method": "Pixel-wise Spectral Band Ratioing (NDVI / NDWI / NDBI)",
+    }
+
+
 @app.get("/api/imagery/tile")
 def get_imagery_tile(
     mission: str = Query("LS05"),
     year: int = Query(1985),
-    loc: str = Query("bengaluru")
+    loc: str = Query("bengaluru"),
+    composite: str = Query("true_color"),
+    r: Optional[str] = Query(None),
+    g: Optional[str] = Query(None),
+    b: Optional[str] = Query(None),
+    scene_id: Optional[str] = Query(None),
+    source_url: Optional[str] = Query(None),
 ):
-    """Dynamic satellite tile image provider."""
-    # Use real benchmark tiles where appropriate
-    p_left = ROOT_DIR / "tile_left.jpg"
-    p_right = ROOT_DIR / "tile_right.jpg"
-    
-    base_file = p_left if year <= 2005 else p_right
-    if base_file.exists():
-        img = Image.open(base_file).convert("RGB")
+    """Dynamic satellite tile image provider with multi-spectral band composition & index rendering."""
+    data = _load_scene_image_and_bands(year=year, scene_id=scene_id, source_url=source_url)
+    arr = data["arr"]
+    band_map = data["bands"]
+    water_mask = data["water_mask"]
+    ndvi = data["ndvi"]
+    ndwi = data["ndwi"]
+    masks = data["masks"]
+    b03, b04, b08, b12 = band_map["B03"], band_map["B04"], band_map["B08"], band_map["B12"]
+
+    mode = composite.lower().strip()
+    if mode == "false_color":
+        out = np.stack([b08, b04, b03], axis=-1)
+    elif mode == "swir":
+        out = np.stack([b12, b08, b04], axis=-1)
+    elif mode == "ndvi":
+        t = np.clip((ndvi + 0.2) / 0.9, 0.0, 1.0)
+        out_r = np.where(t < 0.5, 0.75 + 0.25 * (t * 2.0), 1.0 - 0.88 * ((t - 0.5) * 2.0))
+        out_g = np.where(t < 0.5, 0.18 + 0.72 * (t * 2.0), 0.90 - 0.28 * ((t - 0.5) * 2.0))
+        out_b = np.where(t < 0.5, 0.15 + 0.10 * (t * 2.0), 0.25 - 0.12 * ((t - 0.5) * 2.0))
+        out_r = out_r * (1.0 - 0.75 * water_mask) + 0.06 * water_mask
+        out_g = out_g * (1.0 - 0.75 * water_mask) + 0.16 * water_mask
+        out_b = out_b * (1.0 - 0.75 * water_mask) + 0.35 * water_mask
+        out = np.clip(np.stack([out_r, out_g, out_b], axis=-1), 0.0, 1.0)
+    elif mode == "ndwi":
+        t = np.clip((ndwi + 0.45) / 0.85, 0.0, 1.0)
+        out_r = np.where(t < 0.5, 0.42 - 0.22 * (t * 2.0), 0.20 - 0.18 * ((t - 0.5) * 2.0))
+        out_g = np.where(t < 0.5, 0.30 + 0.22 * (t * 2.0), 0.52 + 0.32 * ((t - 0.5) * 2.0))
+        out_b = np.where(t < 0.5, 0.20 + 0.28 * (t * 2.0), 0.48 + 0.50 * ((t - 0.5) * 2.0))
+        out = np.clip(np.stack([out_r, out_g, out_b], axis=-1), 0.0, 1.0)
+    elif mode == "lulc":
+        lulc_rgb = np.zeros((arr.shape[0], arr.shape[1], 3), dtype=np.float32)
+        lulc_rgb[masks["barren"]] = [234 / 255.0, 179 / 255.0, 8 / 255.0]
+        lulc_rgb[masks["urban"]] = [249 / 255.0, 115 / 255.0, 22 / 255.0]
+        lulc_rgb[masks["veg"]] = [74 / 255.0, 222 / 255.0, 128 / 255.0]
+        lulc_rgb[masks["forest"]] = [21 / 255.0, 128 / 255.0, 61 / 255.0]
+        lulc_rgb[masks["water"]] = [2 / 255.0, 132 / 255.0, 199 / 255.0]
+        out = np.clip(0.78 * lulc_rgb + 0.22 * (arr / 255.0), 0.0, 1.0)
+    elif mode == "custom" and r in band_map and g in band_map and b in band_map:
+        out = np.stack([band_map[r], band_map[g], band_map[b]], axis=-1)
     else:
-        img = Image.new("RGB", (400, 300), (20, 30, 40))
+        out = arr / 255.0
 
-    # Adjust visual tone slightly based on year to visually simulate historical spectral evolution
-    arr = np.array(img, dtype=np.float32)
-    if year <= 1995:
-        # Greener / lush canopy
-        arr[..., 1] = np.clip(arr[..., 1] * 1.15, 0, 255)
-    elif year >= 2015:
-        # Higher urban reflectance
-        arr[..., 0] = np.clip(arr[..., 0] * 1.12, 0, 255)
-        arr[..., 2] = np.clip(arr[..., 2] * 1.08, 0, 255)
-
-    img_out = Image.fromarray(arr.astype(np.uint8))
+    img_out = Image.fromarray((np.clip(out, 0.0, 1.0) * 255.0).astype(np.uint8))
     
     # Render mission banner watermark
     draw = ImageDraw.Draw(img_out)
-    draw.rectangle([(10, 10), (160, 34)], fill=(11, 15, 25, 200), outline=(0, 240, 255, 180))
-    draw.text((16, 14), f"{mission} ({year})", fill=(0, 240, 255))
+    label_tag = f"{mission} ({year}) [{mode.upper()}]"
+    draw.rectangle([(10, 10), (min(380, 18 + len(label_tag) * 7), 34)], fill=(11, 15, 25, 200), outline=(0, 240, 255, 180))
+    draw.text((16, 14), label_tag, fill=(0, 240, 255))
 
     buf = io.BytesIO()
     img_out.save(buf, format="JPEG", quality=85)

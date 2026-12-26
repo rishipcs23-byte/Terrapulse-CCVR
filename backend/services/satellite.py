@@ -40,118 +40,127 @@ def fetch_real_stac_scenes(bbox: List[float], max_cloud: float = 20.0) -> List[S
     """
     scenes: List[SatelliteScene] = []
 
-    # 1. Fetch Real Sentinel-2 L2A observations
-    try:
-        catalog = get_stac_catalog()
-        search_s2 = catalog.search(
-            collections=["sentinel-2-l2a"],
-            bbox=bbox,
-            datetime="2025-01-01/2025-12-31",
-            query={"eo:cloud_cover": {"lt": max_cloud}},
-            max_items=40
-        )
-        s2_items = list(search_s2.items())
-        if not s2_items:
-            # Broader window fallback if needed
-            search_s2 = catalog.search(
-                collections=["sentinel-2-l2a"],
+    # 1. Fetch Real Sentinel-2 L2A & Landsat C2 L2 across historical epochs concurrently
+    from concurrent.futures import ThreadPoolExecutor
+
+    catalog = get_stac_catalog()
+    seen_ids = set()
+
+    def _search_stac_window(collection: str, dt_range: str, limit: int, cloud_limit: float):
+        try:
+            search = catalog.search(
+                collections=[collection],
                 bbox=bbox,
-                datetime="2024-01-01/2025-12-31",
-                query={"eo:cloud_cover": {"lt": max_cloud}},
-                max_items=40
+                datetime=dt_range,
+                query={"eo:cloud_cover": {"lt": cloud_limit}},
+                max_items=limit,
             )
-            s2_items = list(search_s2.items())
+            return list(search.items())
+        except Exception as exc:
+            print(f"STAC window query notice ({collection} {dt_range}): {exc}")
+            return []
 
-        for item in s2_items:
-            _RAW_STAC_ITEMS[item.id] = item
-            dt = item.datetime
-            year = dt.year if dt else 2025
-            date_str = dt.strftime("%Y-%m-%d %H:%M:%S") if dt else "2025-12-08"
-            cloud = float(item.properties.get("eo:cloud_cover", 0.0))
-            
-            preview_asset = item.assets.get("rendered_preview")
-            preview_url = preview_asset.href if preview_asset else item.assets.get("visual", {}).href
+    s2_windows = [
+        ("sentinel-2-l2a", "2024-01-01/2025-12-31", 12, max_cloud),
+        ("sentinel-2-l2a", "2021-01-01/2023-12-31", 10, max_cloud),
+        ("sentinel-2-l2a", "2017-01-01/2020-12-31", 10, max(max_cloud, 30.0)),
+    ]
+    ls_windows = [
+        ("landsat-c2-l2", "2020-01-01/2024-12-31", 8, max_cloud),
+        ("landsat-c2-l2", "2013-01-01/2019-12-31", 8, max(max_cloud, 25.0)),
+        ("landsat-c2-l2", "2000-01-01/2012-12-31", 8, max(max_cloud, 30.0)),
+        ("landsat-c2-l2", "1984-01-01/1999-12-31", 8, max(max_cloud, 35.0)),
+    ]
 
-            if item.id.startswith("S2A"):
-                mission_name = "Sentinel-2A"
-            elif item.id.startswith("S2B"):
-                mission_name = "Sentinel-2B"
-            elif item.id.startswith("S2C"):
-                mission_name = "Sentinel-2C"
-            else:
-                mission_name = "Sentinel-2"
+    with ThreadPoolExecutor(max_workers=7) as executor:
+        s2_futures = [executor.submit(_search_stac_window, *w) for w in s2_windows]
+        ls_futures = [executor.submit(_search_stac_window, *w) for w in ls_windows]
 
-            scenes.append(SatelliteScene(
-                id=item.id,
-                mission=mission_name,
-                sensor="MultiSpectral Instrument (MSI)",
-                acquisition_date=date_str,
-                year=year,
-                cloud_cover=round(cloud, 2),
-                spatial_resolution_m=10.0,
-                thumbnail_url=preview_url,
-                preview_url=preview_url,
-                crs=str(item.properties.get("proj:epsg", "EPSG:32643")),
-                bbox=item.bbox or bbox,
-                footprint=item.geometry
-            ))
-    except Exception as e:
-        print(f"Planetary Computer STAC notice (recovering gracefully): {e}")
+        for fut in s2_futures:
+            for item in fut.result():
+                if item.id in seen_ids:
+                    continue
+                seen_ids.add(item.id)
+                _RAW_STAC_ITEMS[item.id] = item
+                dt = item.datetime
+                year = dt.year if dt else 2025
+                date_str = dt.strftime("%Y-%m-%d %H:%M:%S") if dt else "2025-12-08"
+                cloud = float(item.properties.get("eo:cloud_cover", 0.0))
 
-    # 2. Fetch Real Historical Landsat observations (genuine missions only)
-    try:
-        search_ls = catalog.search(
-            collections=["landsat-c2-l2"],
-            bbox=bbox,
-            datetime="1985-01-01/2024-12-31",
-            query={"eo:cloud_cover": {"lt": max_cloud}},
-            max_items=15
-        )
-        for item in search_ls.items():
-            _RAW_STAC_ITEMS[item.id] = item
-            dt = item.datetime
-            year = dt.year if dt else 2024
-            date_str = dt.strftime("%Y-%m-%d %H:%M:%S") if dt else "2024-04-27"
-            cloud = float(item.properties.get("eo:cloud_cover", 0.0))
-            
-            preview_asset = item.assets.get("rendered_preview")
-            preview_url = preview_asset.href if preview_asset else f"/api/imagery/tile?mission=Landsat&year={year}"
+                preview_asset = item.assets.get("rendered_preview")
+                preview_url = preview_asset.href if preview_asset else item.assets.get("visual", {}).href
 
-            if item.id.startswith("LC09"):
-                mission = "Landsat 9"
-                sensor = "Operational Land Imager 2 (OLI-2)"
-            elif item.id.startswith("LC08"):
-                mission = "Landsat 8"
-                sensor = "Operational Land Imager (OLI)"
-            elif item.id.startswith("LE07"):
-                mission = "Landsat 7"
-                sensor = "Enhanced Thematic Mapper Plus (ETM+)"
-            elif item.id.startswith("LT05"):
-                mission = "Landsat 5"
-                sensor = "Thematic Mapper (TM)"
-            elif item.id.startswith("LM04"):
-                mission = "Landsat 4"
-                sensor = "Multispectral Scanner (MSS)"
-            else:
-                mission = "Landsat"
-                sensor = "Land Imager"
+                if item.id.startswith("S2A"):
+                    mission_name = "Sentinel-2A"
+                elif item.id.startswith("S2B"):
+                    mission_name = "Sentinel-2B"
+                elif item.id.startswith("S2C"):
+                    mission_name = "Sentinel-2C"
+                else:
+                    mission_name = "Sentinel-2"
 
-            scenes.append(SatelliteScene(
-                id=item.id,
-                mission=mission,
-                sensor=sensor,
-                acquisition_date=date_str,
-                year=year,
-                cloud_cover=round(cloud, 2),
-                spatial_resolution_m=30.0,
-                thumbnail_url=preview_url,
-                preview_url=preview_url,
-                crs=str(item.properties.get("proj:epsg", "EPSG:32643")),
-                bbox=item.bbox or bbox,
-                footprint=item.geometry
-            ))
-    except Exception as e:
-        print(f"Error querying Landsat STAC: {e}")
+                scenes.append(SatelliteScene(
+                    id=item.id,
+                    mission=mission_name,
+                    sensor="MultiSpectral Instrument (MSI)",
+                    acquisition_date=date_str,
+                    year=year,
+                    cloud_cover=round(cloud, 2),
+                    spatial_resolution_m=10.0,
+                    thumbnail_url=preview_url,
+                    preview_url=preview_url,
+                    crs=str(item.properties.get("proj:epsg", "EPSG:32643")),
+                    bbox=item.bbox or bbox,
+                    footprint=item.geometry
+                ))
+
+        for fut in ls_futures:
+            for item in fut.result():
+                if item.id in seen_ids:
+                    continue
+                seen_ids.add(item.id)
+                _RAW_STAC_ITEMS[item.id] = item
+                dt = item.datetime
+                year = dt.year if dt else 2024
+                date_str = dt.strftime("%Y-%m-%d %H:%M:%S") if dt else "2024-04-27"
+                cloud = float(item.properties.get("eo:cloud_cover", 0.0))
+
+                preview_asset = item.assets.get("rendered_preview")
+                preview_url = preview_asset.href if preview_asset else f"/api/imagery/tile?mission=Landsat&year={year}"
+
+                if item.id.startswith("LC09"):
+                    mission = "Landsat 9"
+                    sensor = "Operational Land Imager 2 (OLI-2)"
+                elif item.id.startswith("LC08"):
+                    mission = "Landsat 8"
+                    sensor = "Operational Land Imager (OLI)"
+                elif item.id.startswith("LE07"):
+                    mission = "Landsat 7"
+                    sensor = "Enhanced Thematic Mapper Plus (ETM+)"
+                elif item.id.startswith("LT05"):
+                    mission = "Landsat 5"
+                    sensor = "Thematic Mapper (TM)"
+                elif item.id.startswith("LM04"):
+                    mission = "Landsat 4"
+                    sensor = "Multispectral Scanner (MSS)"
+                else:
+                    mission = "Landsat"
+                    sensor = "Land Imager"
+
+                scenes.append(SatelliteScene(
+                    id=item.id,
+                    mission=mission,
+                    sensor=sensor,
+                    acquisition_date=date_str,
+                    year=year,
+                    cloud_cover=round(cloud, 2),
+                    spatial_resolution_m=30.0,
+                    thumbnail_url=preview_url,
+                    preview_url=preview_url,
+                    crs=str(item.properties.get("proj:epsg", "EPSG:32643")),
+                    bbox=item.bbox or bbox,
+                    footprint=item.geometry
+                ))
 
     # Sort chronologically descending
     scenes.sort(key=lambda s: s.acquisition_date, reverse=True)

@@ -54,6 +54,7 @@ export interface SharedGeoState {
   searchLocation: (query: string) => Promise<void>;
   selectScene: (scene: SatelliteScene) => void;
   selectYear: (year: number) => void;
+  selectSource: (source: 'sentinel' | 'landsat') => void;
   runInvestigationQuery: (query: string) => Promise<void>;
   toggleLayer: (key: keyof LayerState) => void;
   toggleDataSource: (key: keyof DataSourceState) => void;
@@ -182,12 +183,29 @@ export const GeoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const selectScene = (scene: SatelliteScene) => {
     setSelectedScene(scene);
     setSelectedYear(scene.year);
+    const m = scene.mission.toLowerCase();
+    if (m.includes('landsat')) setSelectedSource('landsat');
+    else if (m.includes('sentinel')) setSelectedSource('sentinel');
+  };
+
+  const selectSource = (source: 'sentinel' | 'landsat') => {
+    setSelectedSource(source);
+    const matching = scenes.filter(s => s.mission.toLowerCase().includes(source));
+    if (matching.length > 0) {
+      const sameYear = matching.find(s => s.year === selectedYear);
+      const chosen = sameYear || matching[0];
+      setSelectedScene(chosen);
+      setSelectedYear(chosen.year);
+    } else {
+      setSelectedYear(source === 'sentinel' ? 2024 : 2020);
+    }
   };
 
   const selectYear = (year: number) => {
     setSelectedYear(year);
-    // Find matching real scene
-    const match = scenes.find(s => s.year === year);
+    const match =
+      scenes.find(s => s.year === year && s.mission.toLowerCase().includes(selectedSource)) ||
+      scenes.find(s => s.year === year);
     if (match) setSelectedScene(match);
   };
 
@@ -244,6 +262,7 @@ export const GeoProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         searchLocation,
         selectScene,
         selectYear,
+        selectSource,
         runInvestigationQuery,
         toggleLayer,
         toggleDataSource,

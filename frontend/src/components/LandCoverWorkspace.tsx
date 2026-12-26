@@ -1,32 +1,91 @@
-import React from 'react';
-import { Layers, PieChart, Activity, Droplet, Trees, Building2, MapPin } from 'lucide-react';
-import { EnvironmentalAnalysis } from '../types';
+import React, { useEffect, useState } from 'react';
+import { Layers, PieChart, Activity, Droplet, Trees, Loader2 } from 'lucide-react';
+import { EnvironmentalAnalysis, LandCoverClass, LocationInfo, SatelliteScene } from '../types';
 
 interface LandCoverWorkspaceProps {
+  location?: LocationInfo;
+  scenes?: SatelliteScene[];
+  selectedScene?: SatelliteScene | null;
   analysis: EnvironmentalAnalysis | null;
   currentYear: number;
 }
 
-export const LandCoverWorkspace: React.FC<LandCoverWorkspaceProps> = ({ analysis, currentYear }) => {
-  // Graceful fallback data if analysis hasn't loaded yet
-  const safeAnalysis: EnvironmentalAnalysis = analysis || {
-    location: "Study Area",
-    observation_date: "2024-05-15",
-    sensor: "Sentinel-2 MSI Level-2A",
-    mean_ndvi: 0.2282,
-    mean_ndwi: -0.2468,
-    vegetation_coverage_pct: 23.5,
-    forest_coverage_pct: 7.8,
-    built_up_coverage_pct: 54.0,
-    water_coverage_pct: 3.2,
-    classes: [
-      { name: "Dense Canopy", area_sq_km: 68.4, percentage: 7.8, hex_color: "#15803d" },
-      { name: "Vegetation & Grassland", area_sq_km: 137.6, percentage: 15.7, hex_color: "#4ade80" },
-      { name: "Built-up Urban", area_sq_km: 473.0, percentage: 54.0, hex_color: "#f97316" },
-      { name: "Water Bodies", area_sq_km: 28.0, percentage: 3.2, hex_color: "#0284c7" },
-      { name: "Barren Soil & Agriculture", area_sq_km: 169.0, percentage: 19.3, hex_color: "#eab308" }
-    ],
-    confidence_score: 0.92
+interface ComputedSceneLulc {
+  total_area_km2: number;
+  mean_ndvi: number;
+  mean_ndwi: number;
+  forest_coverage_pct: number;
+  vegetation_coverage_pct: number;
+  built_up_coverage_pct: number;
+  water_coverage_pct: number;
+  classes: LandCoverClass[];
+  computation_method?: string;
+}
+
+export const LandCoverWorkspace: React.FC<LandCoverWorkspaceProps> = ({
+  location,
+  scenes = [],
+  selectedScene,
+  analysis,
+  currentYear,
+}) => {
+  const activeScene = selectedScene || scenes.find(s => s.year === currentYear) || scenes[0];
+  const mission = activeScene?.mission || (currentYear >= 2015 ? 'Sentinel-2' : 'Landsat');
+  const sceneYear = activeScene?.year || currentYear;
+  const locId = location?.id || 'bengaluru';
+  const sceneSourceUrl = activeScene?.thumbnail_url && activeScene.thumbnail_url.startsWith('http')
+    ? activeScene.thumbnail_url
+    : '';
+  const bboxParam = (activeScene?.bbox || location?.bbox)?.join(',') || '';
+
+  const lulcMapUrl = `/api/imagery/tile?mission=${encodeURIComponent(mission)}&year=${sceneYear}&loc=${encodeURIComponent(locId)}&composite=lulc${activeScene?.id ? `&scene_id=${encodeURIComponent(activeScene.id)}` : ''}${sceneSourceUrl ? `&source_url=${encodeURIComponent(sceneSourceUrl)}` : ''}`;
+
+  const [computedLulc, setComputedLulc] = useState<ComputedSceneLulc | null>(null);
+  const [isComputing, setIsComputing] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setIsComputing(true);
+    const url = `/api/analysis/scene-lulc?year=${sceneYear}&loc=${encodeURIComponent(locId)}${activeScene?.id ? `&scene_id=${encodeURIComponent(activeScene.id)}` : ''}${sceneSourceUrl ? `&source_url=${encodeURIComponent(sceneSourceUrl)}` : ''}${bboxParam ? `&bbox=${encodeURIComponent(bboxParam)}` : ''}`;
+    fetch(url)
+      .then(res => res.json())
+      .then((data: ComputedSceneLulc) => {
+        if (!cancelled && data && Array.isArray(data.classes)) {
+          setComputedLulc(data);
+        }
+      })
+      .catch(err => console.warn('Failed to compute scene LULC stats:', err))
+      .finally(() => {
+        if (!cancelled) setIsComputing(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sceneYear, locId, activeScene?.id, sceneSourceUrl, bboxParam]);
+
+  // Prefer live pixel-computed metrics from the active observation, falling back to analysis prop
+  const classes = computedLulc?.classes || analysis?.classes || [
+    { name: "Dense Canopy", area_sq_km: 68.4, percentage: 7.8, hex_color: "#15803d" },
+    { name: "Vegetation & Grassland", area_sq_km: 137.6, percentage: 15.7, hex_color: "#4ade80" },
+    { name: "Built-up Urban", area_sq_km: 473.0, percentage: 54.0, hex_color: "#f97316" },
+    { name: "Water Bodies", area_sq_km: 28.0, percentage: 3.2, hex_color: "#0284c7" },
+    { name: "Barren Soil & Agriculture", area_sq_km: 169.0, percentage: 19.3, hex_color: "#eab308" }
+  ];
+  const totalAreaKm2 = computedLulc?.total_area_km2 ?? classes.reduce((acc, c) => acc + c.area_sq_km, 0);
+  const meanNdvi = computedLulc?.mean_ndvi ?? analysis?.mean_ndvi ?? 0.2282;
+  const meanNdwi = computedLulc?.mean_ndwi ?? analysis?.mean_ndwi ?? -0.2468;
+  const safeAnalysis: EnvironmentalAnalysis = {
+    location: location?.name || analysis?.location || "Study Area",
+    observation_date: activeScene?.acquisition_date || analysis?.observation_date || "2024-05-15",
+    sensor: activeScene?.sensor || analysis?.sensor || "Sentinel-2 MSI Level-2A",
+    mean_ndvi: meanNdvi,
+    mean_ndwi: meanNdwi,
+    vegetation_coverage_pct: computedLulc?.vegetation_coverage_pct ?? analysis?.vegetation_coverage_pct ?? 23.5,
+    forest_coverage_pct: computedLulc?.forest_coverage_pct ?? analysis?.forest_coverage_pct ?? 7.8,
+    built_up_coverage_pct: computedLulc?.built_up_coverage_pct ?? analysis?.built_up_coverage_pct ?? 54.0,
+    water_coverage_pct: computedLulc?.water_coverage_pct ?? analysis?.water_coverage_pct ?? 3.2,
+    classes,
+    confidence_score: analysis?.confidence_score ?? 0.92
   };
 
   return (
@@ -42,8 +101,17 @@ export const LandCoverWorkspace: React.FC<LandCoverWorkspaceProps> = ({ analysis
             Quantified land use / land cover (LULC) distributions, true dense tree canopy separation, and multi-spectral vegetation indices.
           </p>
         </div>
-        <div className="text-xs font-mono bg-space-950 px-3 py-1.5 rounded-lg border border-slate-800 text-slate-300">
-          SENSOR: <strong className="text-cyan-400">{safeAnalysis.sensor}</strong>
+        <div className="flex items-center space-x-3 text-xs font-mono bg-space-950 px-3 py-1.5 rounded-lg border border-slate-800 text-slate-300">
+          {activeScene && (
+            <>
+              <span className="text-slate-400">ACTIVE SCENE:</span>
+              <strong className="text-emerald-400 truncate max-w-[220px]" title={activeScene.id}>
+                {activeScene.id}
+              </strong>
+              <span className="text-slate-600">|</span>
+            </>
+          )}
+          <span>SENSOR: <strong className="text-cyan-400">{activeScene?.sensor || safeAnalysis.sensor}</strong></span>
         </div>
       </div>
 
@@ -86,11 +154,11 @@ export const LandCoverWorkspace: React.FC<LandCoverWorkspaceProps> = ({ analysis
 
           <div className="relative h-72 rounded-xl overflow-hidden bg-[#030612] border border-slate-800">
             <img
-              src="/api/imagery/tile?mission=Sentinel-2&year=2024"
+              src={lulcMapUrl}
               alt="LULC Map"
               className="w-full h-full object-cover"
               onError={(e) => {
-                (e.target as HTMLImageElement).src = '/api/imagery/tile?mission=Sentinel-2&year=2024';
+                (e.target as HTMLImageElement).src = `/api/imagery/tile?mission=Sentinel-2&year=2024&composite=lulc`;
               }}
             />
             {/* Interactive Classification Legend Floating Overlay */}
@@ -111,9 +179,17 @@ export const LandCoverWorkspace: React.FC<LandCoverWorkspaceProps> = ({ analysis
         {/* Breakdown Statistics Table */}
         <div className="lg:col-span-5 p-4 rounded-xl bg-[#070e24]/80 border border-cyan-500/25 space-y-3 flex flex-col justify-between">
           <div>
-            <div className="text-xs font-mono font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5 mb-3">
-              <PieChart className="w-4 h-4 text-cyan-400" />
-              <span>Area Breakdown Statistics</span>
+            <div className="text-xs font-mono font-bold uppercase tracking-wider text-slate-300 flex items-center justify-between mb-3">
+              <span className="flex items-center gap-1.5">
+                <PieChart className="w-4 h-4 text-cyan-400" />
+                <span>Area Breakdown Statistics</span>
+              </span>
+              {isComputing && (
+                <span className="text-[10px] text-cyan-400 flex items-center gap-1">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  <span>Computing...</span>
+                </span>
+              )}
             </div>
 
             <table className="w-full text-xs font-mono">
@@ -142,15 +218,15 @@ export const LandCoverWorkspace: React.FC<LandCoverWorkspaceProps> = ({ analysis
           <div className="p-3 rounded-lg bg-[#030612] border border-slate-800/80 text-[11px] font-mono text-slate-400 space-y-1">
             <div className="flex justify-between">
               <span>Total Area Assessed:</span>
-              <span className="text-white font-bold">876.0 km²</span>
+              <span className="text-white font-bold">{totalAreaKm2.toFixed(1)} km²</span>
             </div>
             <div className="flex justify-between">
-              <span>Canopy Loss Rate:</span>
-              <span className="text-rose-400 font-bold">-2.1% / year</span>
+              <span>Total Vegetative Cover:</span>
+              <span className="text-emerald-400 font-bold">{safeAnalysis.vegetation_coverage_pct.toFixed(1)}%</span>
             </div>
             <div className="flex justify-between">
-              <span>Urban Expansion Rate:</span>
-              <span className="text-amber-400 font-bold">+4.3% / year</span>
+              <span>Built-up Imperviousness:</span>
+              <span className="text-amber-400 font-bold">{safeAnalysis.built_up_coverage_pct.toFixed(1)}%</span>
             </div>
           </div>
         </div>

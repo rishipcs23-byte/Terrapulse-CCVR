@@ -8,6 +8,7 @@ import { SatelliteScene, LocationInfo } from '../../types';
 interface SpectralAnalysisWorkspaceProps {
   location: LocationInfo;
   scenes: SatelliteScene[];
+  selectedScene?: SatelliteScene | null;
   selectedYear: number;
 }
 
@@ -15,65 +16,90 @@ interface SpectralPreset {
   id: string;
   name: string;
   bands: { r: string; g: string; b: string };
+  bandCodes: { r: string; g: string; b: string };
   description: string;
   application: string;
-  previewUrl: string;
 }
 
 export const SpectralAnalysisWorkspace: React.FC<SpectralAnalysisWorkspaceProps> = ({
   location,
   scenes,
+  selectedScene,
   selectedYear
 }) => {
-  const activeScene = scenes.find(s => s.year === selectedYear) || scenes[0];
+  const activeScene = selectedScene || scenes.find(s => s.year === selectedYear) || scenes[0];
+  const mission = activeScene?.mission || (selectedYear >= 2015 ? 'Sentinel-2' : 'Landsat');
+  const sceneYear = activeScene?.year || selectedYear;
+  const sceneSourceUrl = activeScene?.thumbnail_url && activeScene.thumbnail_url.startsWith('http')
+    ? activeScene.thumbnail_url
+    : '';
 
   const presets: SpectralPreset[] = [
     {
       id: 'true_color',
       name: 'True Color Natural RGB',
       bands: { r: 'B04 (Red)', g: 'B03 (Green)', b: 'B02 (Blue)' },
+      bandCodes: { r: 'B04', g: 'B03', b: 'B02' },
       description: 'Standard human-vision spectrum composition showing natural surface appearance.',
       application: 'General baseline topography, urban footprint, water body outlines.',
-      previewUrl: activeScene?.thumbnail_url || '/api/imagery/tile?mission=Sentinel-2&year=2024'
     },
     {
       id: 'false_color',
       name: 'False Color Infrared (NIR)',
       bands: { r: 'B08 (NIR)', g: 'B04 (Red)', b: 'B03 (Green)' },
+      bandCodes: { r: 'B08', g: 'B04', b: 'B03' },
       description: 'Vigorous vegetation absorbs red light and reflects strongly in the near-infrared, appearing bright crimson red.',
       application: 'Tree canopy density, crop vigor, chlorophyll dynamics, wetland boundaries.',
-      previewUrl: '/api/imagery/tile?mission=Sentinel-2&year=2024'
     },
     {
       id: 'swir',
       name: 'Shortwave Infrared (SWIR Composite)',
       bands: { r: 'B12 (SWIR2)', g: 'B08 (NIR)', b: 'B04 (Red)' },
+      bandCodes: { r: 'B12', g: 'B08', b: 'B04' },
       description: 'Penetrates atmospheric haze and smoke. Delineates moisture stress, soil moisture, and active burn scars.',
       application: 'Soil moisture content, fire scars, mineral mapping, geological structures.',
-      previewUrl: '/api/imagery/tile?mission=Landsat&year=2015'
     },
     {
       id: 'ndvi',
       name: 'NDVI (Normalized Difference Vegetation Index)',
       bands: { r: '(NIR - Red)', g: '/', b: '(NIR + Red)' },
+      bandCodes: { r: 'B08', g: 'B04', b: 'B04' },
       description: 'Calibrated chlorophyll absorption index spanning -1.0 to +1.0. High values (+0.6 to +0.8) indicate dense healthy tree canopies.',
       application: 'Deforestation tracking, urban canopy degradation, agricultural yields.',
-      previewUrl: '/api/imagery/tile?mission=Sentinel-2&year=2020'
     },
     {
       id: 'ndwi',
       name: 'NDWI (Normalized Difference Water Index)',
       bands: { r: '(Green - NIR)', g: '/', b: '(Green + NIR)' },
+      bandCodes: { r: 'B03', g: 'B08', b: 'B08' },
       description: 'Maximizes reflectance of water bodies while attenuating soil and terrestrial vegetation reflectance.',
       application: 'Lake surface area contraction, flood mapping, reservoir storage telemetry.',
-      previewUrl: '/api/imagery/tile?mission=Landsat&year=1995'
     }
   ];
 
   const [activePreset, setActivePreset] = useState<SpectralPreset>(presets[0]);
+  const [isCustomComposite, setIsCustomComposite] = useState(false);
   const [bandR, setBandR] = useState('B04');
   const [bandG, setBandG] = useState('B03');
   const [bandB, setBandB] = useState('B02');
+
+  const handleSelectPreset = (preset: SpectralPreset) => {
+    setActivePreset(preset);
+    setIsCustomComposite(false);
+    setBandR(preset.bandCodes.r);
+    setBandG(preset.bandCodes.g);
+    setBandB(preset.bandCodes.b);
+  };
+
+  const handleBandChange = (channel: 'r' | 'g' | 'b', value: string) => {
+    setIsCustomComposite(true);
+    if (channel === 'r') setBandR(value);
+    if (channel === 'g') setBandG(value);
+    if (channel === 'b') setBandB(value);
+  };
+
+  const compositeMode = isCustomComposite ? 'custom' : activePreset.id;
+  const previewUrl = `/api/imagery/tile?mission=${encodeURIComponent(mission)}&year=${sceneYear}&loc=${encodeURIComponent(location.id)}&composite=${compositeMode}&r=${bandR}&g=${bandG}&b=${bandB}${activeScene?.id ? `&scene_id=${encodeURIComponent(activeScene.id)}` : ''}${sceneSourceUrl ? `&source_url=${encodeURIComponent(sceneSourceUrl)}` : ''}`;
 
   const availableBands = [
     { code: 'B01', name: 'Coastal Aerosol (443 nm)' },
@@ -100,7 +126,16 @@ export const SpectralAnalysisWorkspace: React.FC<SpectralAnalysisWorkspaceProps>
           </p>
         </div>
 
-        <div className="flex items-center space-x-2 font-mono text-xs text-slate-300 bg-space-950 px-3 py-1.5 rounded-lg border border-slate-800">
+        <div className="flex items-center space-x-3 font-mono text-xs text-slate-300 bg-space-950 px-3 py-1.5 rounded-lg border border-slate-800">
+          {activeScene && (
+            <>
+              <span className="text-slate-400">Active Scene:</span>
+              <span className="text-emerald-400 font-bold truncate max-w-[220px]" title={activeScene.id}>
+                {activeScene.id}
+              </span>
+              <span className="text-slate-600">|</span>
+            </>
+          )}
           <span className="text-slate-400">Sensor:</span>
           <span className="text-cyan-400 font-bold">{activeScene?.sensor || 'MSI L2A / OLI'}</span>
         </div>
@@ -109,11 +144,11 @@ export const SpectralAnalysisWorkspace: React.FC<SpectralAnalysisWorkspaceProps>
       {/* 2. Preset Selector Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
         {presets.map((preset) => {
-          const isSelected = activePreset.id === preset.id;
+          const isSelected = !isCustomComposite && activePreset.id === preset.id;
           return (
             <button
               key={preset.id}
-              onClick={() => setActivePreset(preset)}
+              onClick={() => handleSelectPreset(preset)}
               className={`p-3 rounded-xl border text-left transition-all flex flex-col justify-between ${
                 isSelected
                   ? 'bg-cyan-500/15 border-cyan-400 ring-2 ring-cyan-500/30 shadow-lg shadow-cyan-500/20'
@@ -144,21 +179,44 @@ export const SpectralAnalysisWorkspace: React.FC<SpectralAnalysisWorkspaceProps>
         <div className="lg:col-span-7 flex flex-col space-y-3">
           <div className="relative h-[420px] rounded-2xl overflow-hidden bg-[#030612] border border-cyan-500/30 shadow-2xl flex items-center justify-center">
             <img
-              src={activePreset.previewUrl}
-              alt={activePreset.name}
+              src={previewUrl}
+              alt={isCustomComposite ? `Custom Composite (${bandR}/${bandG}/${bandB})` : activePreset.name}
               className="w-full h-full object-cover"
               onError={(e) => {
-                (e.target as HTMLImageElement).src = '/api/imagery/tile?mission=Sentinel-2&year=2024';
+                (e.target as HTMLImageElement).src = `/api/imagery/tile?mission=Sentinel-2&year=2024&composite=${compositeMode}&r=${bandR}&g=${bandG}&b=${bandB}`;
               }}
             />
 
             {/* Overlaid Composite Name Badge */}
             <div className="absolute top-4 left-4 px-3 py-1.5 rounded-lg bg-[#040816]/90 border border-cyan-500/30 backdrop-blur-md">
-              <div className="text-xs font-bold text-white font-mono">{activePreset.name}</div>
+              <div className="text-xs font-bold text-white font-mono">
+                {isCustomComposite ? `Custom Band Composite (${bandR} / ${bandG} / ${bandB})` : activePreset.name}
+              </div>
               <div className="text-[10px] text-cyan-400 font-mono">
-                Formula: {activePreset.bands.r} + {activePreset.bands.g} + {activePreset.bands.b}
+                Formula: {isCustomComposite ? `R: ${bandR} + G: ${bandG} + B: ${bandB}` : `${activePreset.bands.r} + ${activePreset.bands.g} + ${activePreset.bands.b}`}
               </div>
             </div>
+
+            {/* Spectral Index Colorbar Legend for NDVI / NDWI */}
+            {!isCustomComposite && (activePreset.id === 'ndvi' || activePreset.id === 'ndwi') && (
+              <div className="absolute bottom-4 left-4 px-3 py-2 rounded-lg bg-[#040816]/90 border border-cyan-500/30 backdrop-blur-md">
+                <div className="text-[9px] font-mono text-slate-300 mb-1 uppercase">
+                  {activePreset.id === 'ndvi' ? 'NDVI Index (-0.2 to +0.8)' : 'NDWI Index (-0.4 to +0.4)'}
+                </div>
+                <div
+                  className="w-40 h-2 rounded-full border border-slate-700"
+                  style={{
+                    background: activePreset.id === 'ndvi'
+                      ? 'linear-gradient(to right, #bf2e26, #f5e640, #1fa036)'
+                      : 'linear-gradient(to right, #6b4c33, #33857a, #05d5fc)'
+                  }}
+                />
+                <div className="flex justify-between text-[8px] font-mono text-slate-400 mt-0.5">
+                  <span>{activePreset.id === 'ndvi' ? 'Barren/Urban' : 'Dry Land'}</span>
+                  <span>{activePreset.id === 'ndvi' ? 'Dense Canopy' : 'Open Water'}</span>
+                </div>
+              </div>
+            )}
 
             {/* Scale Bar */}
             <div className="absolute bottom-4 right-4 px-3 py-1 rounded bg-[#040816]/90 border border-slate-700 text-[10px] font-mono text-slate-300">
@@ -186,7 +244,7 @@ export const SpectralAnalysisWorkspace: React.FC<SpectralAnalysisWorkspaceProps>
                 <label className="text-red-400 font-bold block mb-1">Red Channel Assignment:</label>
                 <select
                   value={bandR}
-                  onChange={(e) => setBandR(e.target.value)}
+                  onChange={(e) => handleBandChange('r', e.target.value)}
                   className="w-full bg-[#030612] border border-slate-800 rounded-lg p-2 text-white focus:outline-none focus:border-red-400"
                 >
                   {availableBands.map(b => (
@@ -199,7 +257,7 @@ export const SpectralAnalysisWorkspace: React.FC<SpectralAnalysisWorkspaceProps>
                 <label className="text-emerald-400 font-bold block mb-1">Green Channel Assignment:</label>
                 <select
                   value={bandG}
-                  onChange={(e) => setBandG(e.target.value)}
+                  onChange={(e) => handleBandChange('g', e.target.value)}
                   className="w-full bg-[#030612] border border-slate-800 rounded-lg p-2 text-white focus:outline-none focus:border-emerald-400"
                 >
                   {availableBands.map(b => (
@@ -212,7 +270,7 @@ export const SpectralAnalysisWorkspace: React.FC<SpectralAnalysisWorkspaceProps>
                 <label className="text-blue-400 font-bold block mb-1">Blue Channel Assignment:</label>
                 <select
                   value={bandB}
-                  onChange={(e) => setBandB(e.target.value)}
+                  onChange={(e) => handleBandChange('b', e.target.value)}
                   className="w-full bg-[#030612] border border-slate-800 rounded-lg p-2 text-white focus:outline-none focus:border-blue-400"
                 >
                   {availableBands.map(b => (

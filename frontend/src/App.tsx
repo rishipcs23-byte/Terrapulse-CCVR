@@ -21,6 +21,7 @@ const MainAppContent: React.FC = () => {
     scenes,
     selectedScene,
     selectedYear,
+    selectedSource,
     measurements,
     analysis,
     changeData,
@@ -33,6 +34,7 @@ const MainAppContent: React.FC = () => {
     searchLocation,
     selectScene,
     selectYear,
+    selectSource,
     toggleLayer,
     toggleDataSource,
     setInterfaceMode,
@@ -87,6 +89,9 @@ const MainAppContent: React.FC = () => {
           onSwitchMode={setInterfaceMode}
           selectedYear={selectedYear}
           onSelectYear={selectYear}
+          scenes={scenes}
+          selectedSource={selectedSource}
+          onSelectSource={selectSource}
         />
 
         {/* Dynamic Center Stage Workspace (One Active Workspace at a Time) */}
@@ -125,12 +130,16 @@ const MainAppContent: React.FC = () => {
             <SpectralAnalysisWorkspace
               location={currentLocation}
               scenes={scenes}
+              selectedScene={selectedScene}
               selectedYear={selectedYear}
             />
           )}
 
           {activeTab === 'landcover' && (
             <LandCoverWorkspace
+              location={currentLocation}
+              scenes={scenes}
+              selectedScene={selectedScene}
               analysis={analysis}
               currentYear={selectedYear}
             />

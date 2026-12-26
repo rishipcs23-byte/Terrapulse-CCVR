@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
-import { Search, MapPin, Crosshair, ChevronDown, Check, Loader2, Globe2, Radio, Activity, ShieldCheck, Calendar } from 'lucide-react';
-import { LocationInfo, AppInterfaceMode } from '../types';
+import React, { useMemo, useState } from 'react';
+import { Search, MapPin, Crosshair, ChevronDown, Check, Loader2, Globe2, Radio, Activity, ShieldCheck, Calendar, Satellite } from 'lucide-react';
+import { LocationInfo, AppInterfaceMode, SatelliteScene } from '../types';
 
 interface HeaderProps {
   currentLocation: LocationInfo;
@@ -13,6 +13,9 @@ interface HeaderProps {
   onSwitchMode: (mode: AppInterfaceMode) => void;
   selectedYear?: number;
   onSelectYear?: (year: number) => void;
+  scenes?: SatelliteScene[];
+  selectedSource?: string;
+  onSelectSource?: (source: 'sentinel' | 'landsat') => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -25,10 +28,24 @@ export const Header: React.FC<HeaderProps> = ({
   interfaceMode,
   onSwitchMode,
   selectedYear = 2024,
-  onSelectYear
+  onSelectYear,
+  scenes = [],
+  selectedSource = 'sentinel',
+  onSelectSource
 }) => {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [typedQuery, setTypedQuery] = useState('');
+
+  // Dynamically compute realistic available years for the selected satellite mission
+  const availableEpochs = useMemo(() => {
+    const activeSource = selectedSource === 'landsat' ? 'landsat' : 'sentinel';
+    const matchingScenes = scenes.filter(s => s.mission.toLowerCase().includes(activeSource));
+    const apiYears = Array.from(new Set(matchingScenes.map(s => s.year))).sort((a, b) => b - a);
+    if (apiYears.length > 0) return apiYears;
+    return activeSource === 'sentinel'
+      ? [2025, 2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017]
+      : [2024, 2020, 2015, 2010, 2005, 2000, 1995, 1990, 1985];
+  }, [scenes, selectedSource]);
 
   const handleSearchSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -134,17 +151,48 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       {/* 2. Center Actions & Interface Mode Switcher Pill */}
-      <div className="flex items-center space-x-3.5">
-        {/* Date / Observation Period Selector */}
+      <div className="flex items-center space-x-3">
+        {/* Satellite Mission Radio / Switch (Sentinel-2 vs Landsat) */}
+        {onSelectSource && (
+          <div className="flex items-center bg-[#070d1e] p-0.5 rounded-lg border border-cyan-500/25 text-[11px] font-mono">
+            <Satellite className="w-3.5 h-3.5 text-cyan-400 mx-2 shrink-0" />
+            <button
+              type="button"
+              onClick={() => onSelectSource('sentinel')}
+              title="Sentinel-2 MSI (2017–2025, 10m)"
+              className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
+                selectedSource !== 'landsat'
+                  ? 'bg-cyan-500/25 text-cyan-300 font-bold border border-cyan-400/40'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Sentinel-2
+            </button>
+            <button
+              type="button"
+              onClick={() => onSelectSource('landsat')}
+              title="Landsat C2 L2 (1984–2024, 30m)"
+              className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
+                selectedSource === 'landsat'
+                  ? 'bg-amber-500/25 text-amber-300 font-bold border border-amber-400/40'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Landsat
+            </button>
+          </div>
+        )}
+
+        {/* Dynamic Date / Observation Period Selector */}
         {onSelectYear && (
           <div className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-[#070d1e] border border-cyan-500/25 text-xs font-mono">
             <Calendar className="w-3.5 h-3.5 text-cyan-400" />
             <select
-              value={selectedYear}
+              value={availableEpochs.includes(selectedYear) ? selectedYear : availableEpochs[0]}
               onChange={(e) => onSelectYear(parseInt(e.target.value, 10))}
               className="bg-transparent text-white font-semibold focus:outline-none cursor-pointer"
             >
-              {[1985, 1995, 2005, 2015, 2020, 2024, 2025].map(yr => (
+              {availableEpochs.map(yr => (
                 <option key={yr} value={yr} className="bg-[#070e24] text-white">
                   Epoch {yr}
                 </option>
