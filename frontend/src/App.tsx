@@ -9,6 +9,7 @@ import { HistoricalAnalysisWorkspace } from './components/workspaces/HistoricalA
 import { ChangeDetectionWorkspace } from './components/workspaces/ChangeDetectionWorkspace';
 import { EnvironmentalIndicatorsWorkspace } from './components/workspaces/EnvironmentalIndicatorsWorkspace';
 import { CVTechnicalWorkspace } from './components/CVTechnicalWorkspace';
+import { CVLiveSatelliteWorkspace } from './components/CVLiveSatelliteWorkspace';
 import { ReportsWorkspace } from './components/ReportsWorkspace';
 import { InvestigationWorkspace } from './components/investigation/InvestigationWorkspace';
 import { NavSection } from './types';
@@ -169,6 +170,7 @@ const MainAppContent: React.FC = () => {
             <EnvironmentalIndicatorsWorkspace
               location={currentLocation}
               scenes={scenes}
+              selectedScene={selectedScene}
               measurements={measurements}
             />
           )}
@@ -177,6 +179,15 @@ const MainAppContent: React.FC = () => {
             <CVTechnicalWorkspace
               changeData={changeData}
               scenes={scenes}
+            />
+          )}
+
+          {activeTab === 'computervision_live' && (
+            <CVLiveSatelliteWorkspace
+              location={currentLocation}
+              scenes={scenes}
+              selectedScene={selectedScene}
+              changeData={changeData}
             />
           )}
 

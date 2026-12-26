@@ -553,3 +553,96 @@ def get_georeferenced_image_bytes(scene_id: str, bbox: Optional[List[float]] = N
     if p_left.exists():
         return p_left.read_bytes()
     return b""
+
+
+def fetch_adjacent_sentinel2_tiles(
+    lat: float,
+    lon: float,
+    scene_id: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Fetch two adjacent, overlapping Sentinel-2 L2A COG windows centered around (lat, lon).
+    Example: for lon=4, Tile A covers [lon-0.10, lon+0.03] and Tile B covers [lon-0.03, lon+0.10],
+    creating a ~46% overlapping strip centered at (lat, lon) suitable for SIFT + RANSAC stitching.
+    """
+    import cv2
+    import rasterio
+    from rasterio.windows import from_bounds
+    from rasterio.warp import transform_bounds
+
+    # 1. Construct adjacent overlapping bounding boxes around (lat, lon)
+    bbox_a = [round(lon - 0.10, 5), round(lat - 0.06, 5), round(lon + 0.03, 5), round(lat + 0.06, 5)]
+    bbox_b = [round(lon - 0.03, 5), round(lat - 0.06, 5), round(lon + 0.10, 5), round(lat + 0.06, 5)]
+    center_bbox = [lon - 0.04, lat - 0.04, lon + 0.04, lat + 0.04]
+
+    item = _RAW_STAC_ITEMS.get(scene_id) if scene_id else None
+    if item and not str(item.id).startswith("S2"):
+        item = None
+    # Ensure cached item actually covers (lon, lat); otherwise discard it
+    if item and item.bbox:
+        if not (item.bbox[0] <= lon <= item.bbox[2] and item.bbox[1] <= lat <= item.bbox[3]):
+            item = None
+
+    if item is None:
+        try:
+            catalog = get_stac_catalog()
+            search = catalog.search(
+                collections=["sentinel-2-l2a"],
+                bbox=center_bbox,
+                datetime="2023-01-01/2025-12-31",
+                query={"eo:cloud_cover": {"lt": 20}},
+                max_items=8,
+            )
+            items = list(search.items())
+            if not items:
+                search = catalog.search(
+                    collections=["sentinel-2-l2a"],
+                    bbox=center_bbox,
+                    datetime="2020-01-01/2025-12-31",
+                    query={"eo:cloud_cover": {"lt": 35}},
+                    max_items=8,
+                )
+                items = list(search.items())
+            if items:
+                # Prefer an item whose bbox covers as much of [bbox_a, bbox_b] as possible
+                best_item = max(
+                    items,
+                    key=lambda it: (
+                        (min(it.bbox[2], bbox_b[2]) - max(it.bbox[0], bbox_a[0]))
+                        * (min(it.bbox[3], bbox_b[3]) - max(it.bbox[1], bbox_a[1]))
+                        if it.bbox else 0.0
+                    ),
+                )
+                item = best_item
+                _RAW_STAC_ITEMS[item.id] = item
+        except Exception as exc:
+            print(f"STAC search error for adjacent Sentinel-2 tiles ({lat}, {lon}): {exc}")
+
+    if not item or "visual" not in item.assets:
+        return None
+
+    try:
+        visual_url = item.assets["visual"].href
+        with rasterio.open(visual_url) as src:
+            bounds_a = transform_bounds("EPSG:4326", src.crs, *bbox_a)
+            bounds_b = transform_bounds("EPSG:4326", src.crs, *bbox_b)
+            win_a = from_bounds(*bounds_a, transform=src.transform)
+            win_b = from_bounds(*bounds_b, transform=src.transform)
+
+            rgb_a = src.read([1, 2, 3], window=win_a, out_shape=(3, 320, 480), boundless=True, fill_value=0).transpose(1, 2, 0)
+            rgb_b = src.read([1, 2, 3], window=win_b, out_shape=(3, 320, 480), boundless=True, fill_value=0).transpose(1, 2, 0)
+
+        bgr_a = cv2.cvtColor(rgb_a.astype(np.uint8), cv2.COLOR_RGB2BGR)
+        bgr_b = cv2.cvtColor(rgb_b.astype(np.uint8), cv2.COLOR_RGB2BGR)
+
+        return {
+            "scene_id": item.id,
+            "acquisition_date": item.datetime.strftime("%Y-%m-%d") if item.datetime else "2024",
+            "bbox_a": bbox_a,
+            "bbox_b": bbox_b,
+            "tile_a_bgr": bgr_a,
+            "tile_b_bgr": bgr_b,
+        }
+    except Exception as exc:
+        print(f"Error reading adjacent Sentinel-2 COG windows: {exc}")
+        return None

@@ -1,6 +1,14 @@
-import React, { useState, useEffect } from 'react';
-import { Play, Pause, ChevronLeft, ChevronRight, TrendingUp, Activity, Layers } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Play, Pause } from 'lucide-react';
 import { EnvironmentalAnalysis, SatelliteScene } from '../types';
+
+export interface ScrubberTrajectoryPoint {
+  year: number;
+  urbanPct: number;
+  vegetationPct: number;
+  waterPct: number;
+  ndvi: number;
+}
 
 interface TimelineScrubberProps {
   currentYear: number;
@@ -9,6 +17,8 @@ interface TimelineScrubberProps {
   scenes: SatelliteScene[];
   activeTimelineView: 'historical' | 'current' | 'future';
   onViewChange: (view: 'historical' | 'current' | 'future') => void;
+  locationId?: string;
+  trajectory?: ScrubberTrajectoryPoint[];
 }
 
 export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
@@ -17,45 +27,90 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
   analysis,
   scenes,
   activeTimelineView,
-  onViewChange
+  onViewChange,
+  locationId = 'bengaluru',
+  trajectory = []
 }) => {
   const [isPlaying, setIsPlaying] = useState(false);
 
-  // Define chronological timeline anchors
-  const timelineYears = [1985, 1995, 2005, 2015, 2020, 2024, 2030, 2040, 2050];
+  // Dynamically build historical anchor years from real STAC scenes + [2030, 2040, 2050]
+  const timelineYears = useMemo(() => {
+    const realYears = Array.from(new Set((scenes || []).map(s => s.year))).sort((a, b) => a - b);
+    const hist = realYears.length >= 3 ? realYears.slice(-6) : [1985, 1995, 2005, 2015, 2020, 2024];
+    return [...hist, 2030, 2040, 2050];
+  }, [scenes]);
 
-  // Helper to find matching real satellite scene thumbnail
+  const findNearestScene = (year: number): SatelliteScene | undefined => {
+    if (!scenes || scenes.length === 0) return undefined;
+    const exact = scenes.find(s => s.year === year);
+    if (exact) return exact;
+    return scenes.reduce((best, curr) =>
+      Math.abs(curr.year - year) < Math.abs(best.year - year) ? curr : best
+    , scenes[0]);
+  };
+
+  const buildTileUrl = (year: number, composite: string = 'true_color'): string => {
+    if (year > 2025) {
+      const latest = (scenes || [])[0];
+      const src = latest?.thumbnail_url && latest.thumbnail_url.startsWith('http')
+        ? `&source_url=${encodeURIComponent(latest.thumbnail_url)}`
+        : '';
+      return `/api/imagery/tile?mission=Forecast&year=${year}&loc=${encodeURIComponent(locationId)}&composite=${composite === 'true_color' ? 'future' : composite}${latest?.id ? `&scene_id=${encodeURIComponent(latest.id)}` : ''}${src}`;
+    }
+    const match = findNearestScene(year);
+    const src = match?.thumbnail_url && match.thumbnail_url.startsWith('http')
+      ? `&source_url=${encodeURIComponent(match.thumbnail_url)}`
+      : '';
+    const mission = match?.mission || (year >= 2018 ? 'Sentinel-2' : 'Landsat');
+    return `/api/imagery/tile?mission=${encodeURIComponent(mission)}&year=${year}&loc=${encodeURIComponent(locationId)}&composite=${composite}${match?.id ? `&scene_id=${encodeURIComponent(match.id)}` : ''}${src}`;
+  };
+
+  // Helper to find matching real satellite scene thumbnail (or CV-predicted future tile)
   const getSceneThumbnail = (year: number): string => {
-    const match = (scenes || []).find(s => s.year === year || Math.abs(s.year - year) <= 1);
-    if (match && match.thumbnail_url) {
+    if (year > 2025) {
+      return buildTileUrl(year, 'future');
+    }
+    const match = findNearestScene(year);
+    if (match && match.thumbnail_url && match.thumbnail_url.startsWith('http')) {
       return match.thumbnail_url;
     }
-    // Return real local Sentinel-2 / Landsat tile endpoint
-    return `/api/imagery/tile?mission=${year > 2024 ? 'Forecast' : year >= 2018 ? 'Sentinel-2' : 'Landsat'}&year=${year}`;
+    return buildTileUrl(year, 'true_color');
   };
 
   const getMissionLabel = (year: number): string => {
-    if (year > 2024) return 'Simulation';
+    if (year > 2025) return 'CV Simulation';
+    const match = findNearestScene(year);
+    if (match) return `${match.mission} (${match.spatial_resolution_m}m)`;
     if (year >= 2018) return 'Sentinel-2 (10m)';
     if (year >= 2013) return 'Landsat 8 (30m)';
     if (year >= 1999) return 'Landsat 7 (30m)';
     return 'Landsat 5 (30m)';
   };
 
+  const earliestYear = timelineYears[0] || 1985;
+  const activeMetrics = trajectory.find(t => t.year === currentYear) || trajectory[trajectory.length - 1];
+  const firstMetrics = trajectory[0];
+  const vegPct = activeMetrics ? activeMetrics.vegetationPct : (analysis?.vegetation_coverage_pct ?? 26.4);
+  const builtPct = activeMetrics ? activeMetrics.urbanPct : (analysis?.built_up_coverage_pct ?? 48.2);
+  const waterPct = activeMetrics ? activeMetrics.waterPct : (analysis?.water_coverage_pct ?? 6.7);
+  const barrenPct = Math.max(0, Number((100 - vegPct - builtPct - waterPct).toFixed(1)));
+  const ndviMean = activeMetrics ? activeMetrics.ndvi : (analysis?.mean_ndvi ?? 0.38);
+  const urbanGrowthDelta = (activeMetrics && firstMetrics && firstMetrics.urbanPct > 0)
+    ? (((activeMetrics.urbanPct - firstMetrics.urbanPct) / firstMetrics.urbanPct) * 100).toFixed(1)
+    : '38.4';
+
   // Auto-play animation through timeline
   useEffect(() => {
     let interval: any;
     if (isPlaying) {
       interval = setInterval(() => {
-        onYearChange(prev => {
-          const currIdx = timelineYears.indexOf(prev);
-          const nextIdx = (currIdx + 1) % timelineYears.length;
-          return timelineYears[nextIdx];
-        });
+        const currIdx = timelineYears.indexOf(currentYear);
+        const nextIdx = (currIdx + 1) % timelineYears.length;
+        onYearChange(timelineYears[nextIdx]);
       }, 1500);
     }
     return () => clearInterval(interval);
-  }, [isPlaying]);
+  }, [isPlaying, currentYear]);
 
   return (
     <div className="glass-panel p-4 rounded-xl border border-cyan-500/20 space-y-3">
@@ -157,40 +212,40 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
         </div>
       </div>
 
-      {/* 5 Analytical Output Cards matching Screenshot 2 */}
+      {/* 5 Analytical Output Cards */}
       <div className="grid grid-cols-5 gap-2.5 pt-2 border-t border-slate-800/80">
-        {/* Card 1: Land Cover (2024) */}
+        {/* Card 1: Land Cover */}
         <div className="bg-[#0b1222] border border-[#1e293b] rounded-lg p-2 flex flex-col justify-between">
           <div className="flex items-center justify-between mb-1">
             <span className="text-[10px] font-bold text-white font-mono">Land Cover ({currentYear})</span>
           </div>
-          <div className="h-14 rounded overflow-hidden mb-1.5 relative bg-gradient-to-tr from-emerald-900/60 via-amber-900/40 to-rose-900/60 border border-slate-800">
+          <div className="h-14 rounded overflow-hidden mb-1.5 relative bg-[#030612] border border-slate-800">
             <img
-              src="/api/imagery/tile?mission=Sentinel-2&year=2024"
+              src={buildTileUrl(currentYear, 'lulc')}
               alt="Land Cover Map"
-              className="w-full h-full object-cover opacity-80"
+              className="w-full h-full object-cover"
               onError={(e) => {
-                (e.target as HTMLImageElement).src = '/api/imagery/tile?mission=Sentinel-2&year=2024';
+                (e.target as HTMLImageElement).src = buildTileUrl(currentYear, 'true_color');
               }}
             />
-            <div className="absolute inset-0 bg-gradient-to-t from-black/60 to-transparent" />
+            <div className="absolute inset-0 bg-gradient-to-t from-black/50 to-transparent" />
           </div>
           <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[8px] font-mono text-slate-300">
             <span className="flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-              Veg: <strong>26.4%</strong>
+              Veg: <strong>{vegPct.toFixed(1)}%</strong>
             </span>
             <span className="flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
-              Built: <strong>48.2%</strong>
+              Built: <strong>{builtPct.toFixed(1)}%</strong>
             </span>
             <span className="flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-              Agri: <strong>18.7%</strong>
+              Agri: <strong>{barrenPct.toFixed(1)}%</strong>
             </span>
             <span className="flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-blue-400" />
-              Water: <strong>6.7%</strong>
+              Water: <strong>{waterPct.toFixed(1)}%</strong>
             </span>
           </div>
         </div>
@@ -200,22 +255,22 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
           <div className="flex items-center justify-between mb-1">
             <span className="text-[10px] font-bold text-white font-mono">NDVI ({currentYear})</span>
           </div>
-          <div className="h-14 rounded overflow-hidden mb-1.5 relative border border-slate-800 bg-gradient-to-r from-red-600 via-yellow-500 to-green-500">
+          <div className="h-14 rounded overflow-hidden mb-1.5 relative border border-slate-800 bg-[#030612]">
             <img
-              src="/api/imagery/tile?mission=Sentinel-2&year=2024"
+              src={buildTileUrl(currentYear, 'ndvi')}
               alt="NDVI Map"
-              className="w-full h-full object-cover mix-blend-overlay opacity-80"
+              className="w-full h-full object-cover"
               onError={(e) => {
-                (e.target as HTMLImageElement).src = '/api/imagery/tile?mission=Sentinel-2&year=2024';
+                (e.target as HTMLImageElement).src = buildTileUrl(currentYear, 'true_color');
               }}
             />
           </div>
           <div className="space-y-1">
             <div className="h-1.5 w-full rounded bg-gradient-to-r from-red-500 via-yellow-400 to-emerald-500" />
             <div className="flex justify-between text-[8px] text-slate-400 font-mono">
-              <span>0.0</span>
-              <span className="text-emerald-400 font-bold">0.38 Mean</span>
-              <span>1.0</span>
+              <span>-0.2</span>
+              <span className="text-emerald-400 font-bold">{ndviMean.toFixed(2)} Mean</span>
+              <span>0.8</span>
             </div>
           </div>
         </div>
@@ -223,61 +278,61 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
         {/* Card 3: Change Detection */}
         <div className="bg-[#0b1222] border border-[#1e293b] rounded-lg p-2 flex flex-col justify-between">
           <div className="flex items-center justify-between mb-1">
-            <span className="text-[10px] font-bold text-white font-mono">Change Detection (2000–{currentYear})</span>
+            <span className="text-[10px] font-bold text-white font-mono">Change ({earliestYear}–{currentYear})</span>
           </div>
           <div className="h-14 rounded overflow-hidden mb-1.5 relative border border-slate-800 bg-slate-950">
             <img
-              src="/api/imagery/change_mask"
+              src={buildTileUrl(currentYear, 'swir')}
               alt="Change Detection Mask"
-              className="w-full h-full object-cover opacity-85"
+              className="w-full h-full object-cover"
               onError={(e) => {
-                (e.target as HTMLImageElement).src = '/api/imagery/tile?mission=Sentinel-2&year=2024';
+                (e.target as HTMLImageElement).src = buildTileUrl(currentYear, 'true_color');
               }}
             />
           </div>
           <div className="flex items-center justify-between text-[8px] text-slate-300 font-mono">
-            <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-rose-500" />Increase</span>
-            <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-blue-500" />Decrease</span>
-            <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-slate-500" />No Change</span>
+            <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-rose-500" />Urban</span>
+            <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />Canopy</span>
+            <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-blue-500" />Water</span>
           </div>
         </div>
 
-        {/* Card 4: Urban Growth (1985 -> 2024) */}
+        {/* Card 4: Urban Growth */}
         <div className="bg-[#0b1222] border border-[#1e293b] rounded-lg p-2 flex flex-col justify-between">
           <div className="flex items-center justify-between mb-1">
-            <span className="text-[10px] font-bold text-white font-mono">Urban Growth (1985 → {currentYear})</span>
+            <span className="text-[10px] font-bold text-white font-mono">Urban Growth ({earliestYear} → {currentYear})</span>
           </div>
           <div className="h-14 rounded overflow-hidden mb-1.5 grid grid-cols-2 gap-1 border border-slate-800 p-0.5 bg-slate-950">
             <div className="h-full rounded overflow-hidden relative">
               <img
-                src="/api/imagery/tile?mission=Landsat+5&year=1985"
-                alt="1985"
+                src={getSceneThumbnail(earliestYear)}
+                alt={`${earliestYear}`}
                 className="w-full h-full object-cover"
               />
-              <span className="absolute bottom-0.5 left-0.5 bg-black/80 px-1 text-[7px] text-slate-300 font-mono">1985</span>
+              <span className="absolute bottom-0.5 left-0.5 bg-black/80 px-1 text-[7px] text-slate-300 font-mono">{earliestYear}</span>
             </div>
             <div className="h-full rounded overflow-hidden relative">
               <img
-                src="/api/imagery/tile?mission=Sentinel-2&year=2024"
-                alt="2024"
+                src={getSceneThumbnail(currentYear)}
+                alt={`${currentYear}`}
                 className="w-full h-full object-cover"
               />
               <span className="absolute bottom-0.5 left-0.5 bg-black/80 px-1 text-[7px] text-cyan-300 font-mono">{currentYear}</span>
             </div>
           </div>
           <div className="text-[8px] text-cyan-400 font-mono text-center">
-            +38.4% Built-Up Growth
+            {Number(urbanGrowthDelta) >= 0 ? `+${urbanGrowthDelta}%` : `${urbanGrowthDelta}%`} Built-Up Change
           </div>
         </div>
 
-        {/* Card 5: Time-lapse (1985–2024) */}
+        {/* Card 5: Time-lapse */}
         <div className="bg-[#0b1222] border border-[#1e293b] rounded-lg p-2 flex flex-col justify-between">
           <div className="flex items-center justify-between mb-1">
-            <span className="text-[10px] font-bold text-white font-mono">Time-lapse (1985–{currentYear})</span>
+            <span className="text-[10px] font-bold text-white font-mono">Time-lapse ({earliestYear}–{currentYear})</span>
           </div>
           <div className="h-14 rounded overflow-hidden mb-1.5 relative border border-slate-800 group">
             <img
-              src="/api/imagery/tile?mission=Sentinel-2&year=2024"
+              src={getSceneThumbnail(currentYear)}
               alt="Timelapse Preview"
               className="w-full h-full object-cover"
             />
@@ -290,11 +345,11 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
               </button>
             </div>
             <span className="absolute bottom-0.5 right-1 text-[7px] font-mono text-white bg-black/80 px-1 rounded">
-              0:00 / 1:30
+              {currentYear}
             </span>
           </div>
           <div className="flex items-center justify-between text-[8px] text-slate-400 font-mono">
-            <span>Historical Multi-Decade Loop</span>
+            <span>Multi-Decade Loop</span>
             <span className="text-cyan-400 font-bold">{isPlaying ? 'PLAYING' : 'READY'}</span>
           </div>
         </div>

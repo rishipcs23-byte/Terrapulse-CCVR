@@ -1,10 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { 
-  GitCompare, ShieldCheck, AlertTriangle, Layers, 
-  Cpu, Sliders, CheckCircle2, RefreshCw 
+  GitCompare, RefreshCw, Layers, Cpu
 } from 'lucide-react';
 import { RegistrationResult, ChangeDetectionResult, SatelliteScene } from '../types';
-import { runRegistration } from '../services/api';
 import { PipelineVisualizer } from './PipelineVisualizer';
 
 interface CVTechnicalWorkspaceProps {
@@ -12,12 +10,19 @@ interface CVTechnicalWorkspaceProps {
   scenes?: SatelliteScene[];
 }
 
+interface CVLabStep {
+  id: string;
+  step: string;
+  title: string;
+  description: string;
+  image_url: string;
+  metric: string;
+}
+
 export const CVTechnicalWorkspace: React.FC<CVTechnicalWorkspaceProps> = ({ changeData, scenes }) => {
   const [loweRatio, setLoweRatio] = useState(0.75);
   const [ransacThresh, setRansacThresh] = useState(5.0);
   const [loading, setLoading] = useState(false);
-  const tile1 = scenes && scenes.length > 1 ? scenes[1].thumbnail_url : '/api/imagery/tile?mission=Landsat&year=2015';
-  const tile2 = scenes && scenes.length > 0 ? scenes[0].thumbnail_url : '/api/imagery/tile?mission=Sentinel-2&year=2024';
   const [regResult, setRegResult] = useState<RegistrationResult | null>({
     status: "SUCCESS",
     method: "SIFT + RANSAC Homography",
@@ -34,18 +39,27 @@ export const CVTechnicalWorkspace: React.FC<CVTechnicalWorkspaceProps> = ({ chan
     confidence: "HIGH",
     warning: undefined
   });
+  const [tiles, setTiles] = useState<{ tile_a_url: string; tile_b_url: string; stitched_url: string } | null>(null);
+  const [labs, setLabs] = useState<CVLabStep[]>([]);
 
   const handleRunRegistration = async () => {
     setLoading(true);
     try {
-      const res = await runRegistration(loweRatio, ransacThresh);
-      setRegResult(res);
+      const resp = await fetch(`/api/cv/pipeline-labs?lowe_ratio=${loweRatio}&ransac_thresh=${ransacThresh}`);
+      const data = await resp.json();
+      if (data?.registration) setRegResult(data.registration);
+      if (data?.tiles) setTiles(data.tiles);
+      if (Array.isArray(data?.labs)) setLabs(data.labs);
     } catch (err) {
       console.error(err);
     } finally {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    handleRunRegistration();
+  }, []);
 
   return (
     <div className="p-6 space-y-6 max-w-7xl mx-auto overflow-y-auto max-h-[calc(100vh-4rem)]">
@@ -165,51 +179,86 @@ export const CVTechnicalWorkspace: React.FC<CVTechnicalWorkspaceProps> = ({ chan
         </div>
       )}
 
-      {/* Visual Alignment Canvas */}
-      <div className="grid grid-cols-2 gap-4">
-        {/* Left: Keypoint Correspondences */}
-        <div className="glass-panel p-3.5 rounded-xl border border-slate-800">
-          <div className="text-xs font-semibold text-white font-mono mb-2 flex items-center justify-between">
-            <span>1. SIFT Inlier Matches & Keypoint Vectors</span>
-            <span className="text-[10px] text-cyan-400 font-mono">50 Top Correspondences</span>
-          </div>
-          <div className="h-64 rounded-lg bg-space-950 border border-slate-800 overflow-hidden relative">
-            <img 
-              src={tile1} 
-              alt="Feature Matches" 
-              className="w-full h-full object-cover"
-            />
-            {/* Synthetic Vector Match Lines */}
-            <svg className="absolute inset-0 w-full h-full pointer-events-none">
-              <line x1="20%" y1="30%" x2="70%" y2="40%" stroke="#00f0ff" strokeWidth="1.5" />
-              <line x1="40%" y1="60%" x2="80%" y2="65%" stroke="#10b981" strokeWidth="1.5" />
-              <line x1="30%" y1="80%" x2="75%" y2="85%" stroke="#00f0ff" strokeWidth="1.5" />
-              <circle cx="20%" cy="30%" r="4" fill="#00f0ff" />
-              <circle cx="70%" cy="40%" r="4" fill="#00f0ff" />
-              <circle cx="40%" cy="60%" r="4" fill="#10b981" />
-              <circle cx="80%" cy="65%" r="4" fill="#10b981" />
-            </svg>
-          </div>
+      {/* Unstitched Input Tiles vs Stitched Output */}
+      <div className="space-y-2">
+        <div className="text-xs font-mono font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-1.5">
+          <Layers className="w-4 h-4" />
+          <span>Unstitched Input Tiles → Homography Stitched Mosaic</span>
         </div>
-
-        {/* Right: Seamless Homography Stitched Canvas */}
-        <div className="glass-panel p-3.5 rounded-xl border border-slate-800">
-          <div className="text-xs font-semibold text-white font-mono mb-2 flex items-center justify-between">
-            <span>2. Perspective Warped & Mosaicked Scene</span>
-            <span className="text-[10px] text-emerald-400 font-mono">Bilinear Resampling</span>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="glass-panel p-3 rounded-xl border border-slate-800">
+            <div className="text-xs font-semibold text-white font-mono mb-2 flex items-center justify-between">
+              <span>Unstitched Tile A (Left)</span>
+              <span className="text-[10px] text-amber-400 font-mono">Source Frame</span>
+            </div>
+            <div className="h-52 rounded-lg bg-space-950 border border-slate-800 overflow-hidden">
+              <img
+                src={tiles?.tile_a_url || '/api/imagery/tile?mission=Landsat&year=2000'}
+                alt="Unstitched Tile A"
+                className="w-full h-full object-cover"
+              />
+            </div>
           </div>
-          <div className="h-64 rounded-lg bg-space-950 border border-slate-800 overflow-hidden relative">
-            <img 
-              src={tile2} 
-              alt="Stitched Canvas" 
-              className="w-full h-full object-cover"
-            />
-            <div className="absolute top-2 right-2 px-2 py-0.5 rounded bg-space-950/80 border border-cyan-500/40 text-[9px] font-mono text-cyan-accent">
-              EPSG:32643 UTM Grid
+
+          <div className="glass-panel p-3 rounded-xl border border-slate-800">
+            <div className="text-xs font-semibold text-white font-mono mb-2 flex items-center justify-between">
+              <span>Unstitched Tile B (Right)</span>
+              <span className="text-[10px] text-cyan-400 font-mono">Reference Frame</span>
+            </div>
+            <div className="h-52 rounded-lg bg-space-950 border border-slate-800 overflow-hidden">
+              <img
+                src={tiles?.tile_b_url || '/api/imagery/tile?mission=Sentinel-2&year=2024'}
+                alt="Unstitched Tile B"
+                className="w-full h-full object-cover"
+              />
+            </div>
+          </div>
+
+          <div className="glass-panel p-3 rounded-xl border border-emerald-500/30">
+            <div className="text-xs font-semibold text-white font-mono mb-2 flex items-center justify-between">
+              <span>Stitched Homography Result</span>
+              <span className="text-[10px] text-emerald-400 font-mono">Warped & Blended</span>
+            </div>
+            <div className="h-52 rounded-lg bg-space-950 border border-slate-800 overflow-hidden relative">
+              <img
+                src={tiles?.stitched_url || '/api/imagery/tile?mission=Sentinel-2&year=2024'}
+                alt="Stitched Canvas"
+                className="w-full h-full object-cover"
+              />
+              <div className="absolute top-2 right-2 px-2 py-0.5 rounded bg-space-950/80 border border-cyan-500/40 text-[9px] font-mono text-cyan-accent">
+                EPSG:32643 UTM Grid
+              </div>
             </div>
           </div>
         </div>
       </div>
+
+      {/* Unit-Step Image Processing Mini-Labs */}
+      {labs.length > 0 && (
+        <div className="space-y-3">
+          <div className="text-xs font-mono font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-1.5">
+            <Cpu className="w-4 h-4" />
+            <span>Computer Vision Pipeline Mini-Labs (Unit-Step Visualizations)</span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {labs.map((lab) => (
+              <div key={lab.id} className="glass-panel p-3.5 rounded-xl border border-slate-800 hover:border-cyan-500/40 transition-all space-y-2.5">
+                <div className="flex items-center justify-between font-mono text-xs">
+                  <span className="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-bold text-[10px]">
+                    {lab.step}
+                  </span>
+                  <span className="text-[10px] text-emerald-400 font-semibold">{lab.metric}</span>
+                </div>
+                <div className="text-xs font-bold text-white font-mono">{lab.title}</div>
+                <div className="h-44 rounded-lg bg-space-950 border border-slate-800 overflow-hidden">
+                  <img src={lab.image_url} alt={lab.title} className="w-full h-full object-cover" />
+                </div>
+                <p className="text-[11px] text-slate-400 leading-relaxed">{lab.description}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Homography Matrix Matrix Display */}
       {regResult?.homography_matrix && (

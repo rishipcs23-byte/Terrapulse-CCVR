@@ -447,6 +447,233 @@ def analyze_scene_lulc(
     }
 
 
+@app.get("/api/change-detection/compute")
+def compute_change_detection_live(
+    year_a: int = Query(1985),
+    year_b: int = Query(2024),
+    loc: str = Query("bengaluru"),
+    scene_a_id: Optional[str] = Query(None),
+    source_a_url: Optional[str] = Query(None),
+    scene_b_id: Optional[str] = Query(None),
+    source_b_url: Optional[str] = Query(None),
+    bbox: Optional[str] = Query(None),
+):
+    """Compute real CV-aligned bi-temporal change detection metrics between Epoch A and Epoch B."""
+    from backend.services.cv_lab import compute_bitemporal_cv_change
+    data_a = _load_scene_image_and_bands(year=year_a, scene_id=scene_a_id, source_url=source_a_url)
+    data_b = _load_scene_image_and_bands(year=year_b, scene_id=scene_b_id, source_url=source_b_url)
+
+    parsed_bbox = None
+    if bbox:
+        try:
+            parts = [float(x) for x in bbox.split(",")]
+            if len(parts) == 4:
+                parsed_bbox = parts
+        except Exception:
+            pass
+    if parsed_bbox is None:
+        loc_obj = get_location_by_id(loc)
+        if loc_obj and loc_obj.bbox:
+            parsed_bbox = loc_obj.bbox
+
+    metrics = compute_bitemporal_cv_change(
+        data_a["arr"], data_b["arr"], data_a, data_b, bbox=parsed_bbox
+    )
+    return {
+        "baseline_date": f"{year_a}-01-01",
+        "target_date": f"{year_b}-01-01",
+        "change_mask_url": f"/api/imagery/tile?year={year_b}&loc={loc}&composite=lulc",
+        **metrics,
+    }
+
+
+@app.get("/api/analysis/historical-series")
+def compute_historical_series(
+    loc: str = Query("bengaluru"),
+    include_future: bool = Query(True),
+):
+    """Compute multi-decadal time-series & future CV-simulated trajectory from location STAC scenes."""
+    from backend.services.cv_lab import synthesize_future_satellite_image
+    scenes = get_scenes_for_location(loc)
+
+    # Pick representative anchor years from real STAC scenes when available
+    anchor_years = [1985, 1995, 2005, 2015, 2020, 2024]
+    if scenes:
+        distinct_years = sorted({s.year for s in scenes})
+        if len(distinct_years) >= 3:
+            # Ensure we have up to 6 well-spaced real years
+            anchor_years = distinct_years[-6:]
+
+    series = []
+    latest_data = None
+    latest_year = 2024
+    for yr in anchor_years:
+        match = next((s for s in scenes if s.year == yr), None)
+        s_id = match.id if match else None
+        s_url = match.thumbnail_url if (match and match.thumbnail_url and match.thumbnail_url.startswith("http")) else None
+        d = _load_scene_image_and_bands(year=yr, scene_id=s_id, source_url=s_url)
+        masks = d["masks"]
+        ndvi = d["ndvi"]
+        total_px = float(ndvi.size)
+        urban_pct = round(float(np.sum(masks["urban"])) / total_px * 100.0, 1)
+        veg_pct = round(float(np.sum(masks["forest"] | masks["veg"])) / total_px * 100.0, 1)
+        water_pct = round(float(np.sum(masks["water"])) / total_px * 100.0, 1)
+        mean_ndvi = round(float(np.nanmean(ndvi)), 3)
+        series.append({
+            "year": yr,
+            "urbanPct": urban_pct,
+            "vegetationPct": veg_pct,
+            "waterPct": water_pct,
+            "ndvi": mean_ndvi,
+            "scene_id": s_id,
+            "source_url": s_url,
+            "mission": match.mission if match else ("Landsat" if yr < 2015 else "Sentinel-2"),
+            "is_predicted": False,
+        })
+        latest_data = d
+        latest_year = yr
+
+    if include_future and latest_data is not None:
+        for f_yr in [2030, 2040, 2050]:
+            pred_arr = synthesize_future_satellite_image(
+                latest_data["arr"], latest_data["masks"], target_year=f_yr, base_year=latest_year
+            )
+            red = pred_arr[..., 0].astype(np.float32) / 255.0
+            green = pred_arr[..., 1].astype(np.float32) / 255.0
+            blue = pred_arr[..., 2].astype(np.float32) / 255.0
+            veg_sig = np.clip((green - red) * 2.4 + 0.35 * green, 0.0, 1.0)
+            w_mask = np.clip((blue - np.maximum(red, green)) * 3.2, 0.0, 1.0)
+            u_sig = np.clip((red + blue) * 0.5 - 0.3 * veg_sig, 0.0, 1.0)
+            b08 = np.clip((0.30 * green + 0.70 * veg_sig + 0.22 * red) * (1.0 - 0.88 * w_mask), 0.0, 1.0)
+            b11 = np.clip((0.55 * red + 0.45 * u_sig + 0.12 * green) * (1.0 - 0.90 * w_mask), 0.0, 1.0)
+            ndvi_f = (b08 - red) / (b08 + red + 1e-5)
+            ndwi_f = (green - b08) / (green + b08 + 1e-5)
+            ndbi_f = (b11 - b08) / (b11 + b08 + 1e-5)
+            is_w = (w_mask > 0.25) | (ndwi_f > 0.08)
+            is_v = (~is_w) & (ndvi_f >= 0.18)
+            is_u = (~is_w) & (~is_v) & ((ndbi_f > 0.02) | ((u_sig > 0.35) & (ndvi_f < 0.18)))
+            total_px = float(ndvi_f.size)
+            series.append({
+                "year": f_yr,
+                "urbanPct": round(float(np.sum(is_u)) / total_px * 100.0, 1),
+                "vegetationPct": round(float(np.sum(is_v)) / total_px * 100.0, 1),
+                "waterPct": round(float(np.sum(is_w)) / total_px * 100.0, 1),
+                "ndvi": round(float(np.nanmean(ndvi_f)), 3),
+                "scene_id": None,
+                "source_url": None,
+                "mission": "CV Cellular-Automata Forecast",
+                "is_predicted": True,
+            })
+
+    return {"location": loc, "series": series}
+
+
+@app.get("/api/analysis/scene-indicators")
+def compute_scene_indicators(
+    year: int = Query(2024),
+    loc: str = Query("bengaluru"),
+    scene_id: Optional[str] = Query(None),
+    source_url: Optional[str] = Query(None),
+):
+    """Compute biophysical & atmospheric indicators (NDVI, NDWI, NDBI, LST, PM2.5 proxy) from active scene."""
+    d = _load_scene_image_and_bands(year=year, scene_id=scene_id, source_url=source_url)
+    ndvi = d["ndvi"]
+    ndwi = d["ndwi"]
+    ndbi = d["ndbi"]
+    masks = d["masks"]
+    b02 = d["bands"]["B02"]
+    b04 = d["bands"]["B04"]
+
+    mean_ndvi = round(float(np.nanmean(ndvi)), 4)
+    mean_ndwi = round(float(np.nanmean(ndwi)), 4)
+    mean_ndbi = round(float(np.nanmean(ndbi)), 4)
+
+    urban_frac = float(np.mean(masks["urban"]))
+    veg_frac = float(np.mean(masks["forest"] | masks["veg"]))
+    water_frac = float(np.mean(masks["water"]))
+
+    # Physical LST surface radiative estimate (urban imperviousness heats, canopy/water cools)
+    lst_c = round(27.5 + 11.5 * urban_frac - 5.2 * veg_frac - 4.0 * water_frac, 1)
+
+    # Aerosol / haze proxy (blue-to-red scattering ratio modulated by regional urban baseline)
+    base_pm = {"delhi": 112.0, "mumbai": 72.0, "chennai": 56.0, "hyderabad": 54.0, "bengaluru": 48.0}.get(loc.lower(), 45.0)
+    haze_factor = float(np.mean(np.clip(b02 - 0.5 * b04, 0.0, 0.4)))
+    pm25 = round(base_pm * (0.85 + 0.4 * urban_frac + 1.2 * haze_factor), 1)
+
+    return {
+        "scene_id": scene_id,
+        "year": year,
+        "mean_ndvi": mean_ndvi,
+        "mean_ndwi": mean_ndwi,
+        "mean_ndbi": mean_ndbi,
+        "lst_celsius": lst_c,
+        "pm25_ug_m3": pm25,
+        "urban_fraction_pct": round(urban_frac * 100.0, 1),
+        "vegetation_fraction_pct": round(veg_frac * 100.0, 1),
+        "water_fraction_pct": round(water_frac * 100.0, 1),
+    }
+
+
+@app.get("/api/cv/pipeline-labs")
+def run_cv_pipeline_labs(
+    lowe_ratio: float = Query(0.75, ge=0.4, le=0.95),
+    ransac_thresh: float = Query(5.0, ge=1.0, le=15.0),
+    lat: Optional[float] = Query(None),
+    lon: Optional[float] = Query(None),
+    scene_id: Optional[str] = Query(None),
+    scene_a_url: Optional[str] = Query(None),
+    scene_b_url: Optional[str] = Query(None),
+):
+    """Run SIFT + FLANN + RANSAC stitching and return unit-step mini-lab visualizations."""
+    import cv2
+    from backend.services.cv_lab import generate_cv_pipeline_labs
+    from backend.services.satellite import fetch_adjacent_sentinel2_tiles
+
+    adjacent_meta = None
+    tile_a = None
+    tile_b = None
+
+    if lat is not None and lon is not None:
+        adj = fetch_adjacent_sentinel2_tiles(lat=lat, lon=lon, scene_id=scene_id)
+        if adj:
+            tile_a = adj["tile_a_bgr"]
+            tile_b = adj["tile_b_bgr"]
+            adjacent_meta = {
+                "scene_id": adj["scene_id"],
+                "acquisition_date": adj["acquisition_date"],
+                "bbox_a": adj["bbox_a"],
+                "bbox_b": adj["bbox_b"],
+            }
+
+    def _load_bgr(url: Optional[str], fallback_path: Path) -> np.ndarray:
+        if url and url.startswith("http"):
+            try:
+                if url in _TILE_IMAGE_CACHE:
+                    pil_img = Image.open(io.BytesIO(_TILE_IMAGE_CACHE[url])).convert("RGB")
+                else:
+                    import requests as _req
+                    resp = _req.get(url, timeout=10)
+                    pil_img = Image.open(io.BytesIO(resp.content)).convert("RGB")
+                return cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+            except Exception:
+                pass
+        if fallback_path.exists():
+            arr = cv2.imread(str(fallback_path))
+            if arr is not None:
+                return arr
+        return np.zeros((320, 480, 3), dtype=np.uint8)
+
+    if tile_a is None:
+        tile_a = _load_bgr(scene_a_url, ROOT_DIR / "tile_left.jpg")
+    if tile_b is None:
+        tile_b = _load_bgr(scene_b_url, ROOT_DIR / "tile_right.jpg")
+
+    res = generate_cv_pipeline_labs(tile_a, tile_b, lowe_ratio=lowe_ratio, ransac_thresh=ransac_thresh)
+    if adjacent_meta:
+        res["adjacent_meta"] = adjacent_meta
+    return res
+
+
 @app.get("/api/imagery/tile")
 def get_imagery_tile(
     mission: str = Query("LS05"),
@@ -497,6 +724,10 @@ def get_imagery_tile(
         lulc_rgb[masks["forest"]] = [21 / 255.0, 128 / 255.0, 61 / 255.0]
         lulc_rgb[masks["water"]] = [2 / 255.0, 132 / 255.0, 199 / 255.0]
         out = np.clip(0.78 * lulc_rgb + 0.22 * (arr / 255.0), 0.0, 1.0)
+    elif mode == "future" or year > 2025:
+        from backend.services.cv_lab import synthesize_future_satellite_image
+        pred_u8 = synthesize_future_satellite_image(arr, masks, target_year=max(2026, year), base_year=2024)
+        out = pred_u8.astype(np.float32) / 255.0
     elif mode == "custom" and r in band_map and g in band_map and b in band_map:
         out = np.stack([band_map[r], band_map[g], band_map[b]], axis=-1)
     else:

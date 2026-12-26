@@ -35,7 +35,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'changedetection', label: '6. Change Detection', icon: <GitCompare className="w-4 h-4" /> },
     { id: 'indicators', label: '7. Environmental Indicators', icon: <Activity className="w-4 h-4" /> },
     { id: 'computervision', label: '8. Computer Vision', icon: <Cpu className="w-4 h-4" /> },
-    { id: 'reports', label: '9. Reports & Exports', icon: <FileText className="w-4 h-4" /> },
+    { id: 'computervision_live', label: '9. Live Satellite CV Lab', icon: <Satellite className="w-4 h-4" /> },
+    { id: 'reports', label: '10. Reports & Exports', icon: <FileText className="w-4 h-4" /> },
   ];
 
   return (

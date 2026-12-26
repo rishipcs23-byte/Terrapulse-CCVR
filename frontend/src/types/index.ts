@@ -7,6 +7,7 @@ export type NavSection =
   | 'changedetection'
   | 'indicators'
   | 'computervision'
+  | 'computervision_live'
   | 'reports';
 
 export interface LocationInfo {
