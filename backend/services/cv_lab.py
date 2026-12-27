@@ -551,20 +551,42 @@ def _get_siamese_unet():
     return model, has_ckpt
 
 
+def _apply_affine_alignment(img: np.ndarray, dx: float = 0.0, dy: float = 0.0, scale: float = 1.0) -> np.ndarray:
+    """Shift and scale an image around its center for manual co-registration."""
+    if dx == 0.0 and dy == 0.0 and abs(scale - 1.0) < 1e-3:
+        return img
+    h, w = img.shape[:2]
+    cx, cy = w / 2.0, h / 2.0
+    M = np.array([
+        [scale, 0.0, (1.0 - scale) * cx + dx],
+        [0.0, scale, (1.0 - scale) * cy + dy],
+    ], dtype=np.float32)
+    return cv2.warpAffine(img, M, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
+
+
 def run_siamese_unet_comparison(
     arr_a: np.ndarray,
     arr_b: np.ndarray,
     bbox: Optional[List[float]] = None,
+    offset_ax: float = 0.0,
+    offset_ay: float = 0.0,
+    offset_bx: float = 0.0,
+    offset_by: float = 0.0,
+    scale_a: float = 1.0,
+    scale_b: float = 1.0,
 ) -> Dict[str, Any]:
     """
     Run Siamese U-Net pixel-by-pixel change detection between Timestamp A and Timestamp B,
-    returning aligned base images + a transparent RGBA change-mask PNG for adjustable strength.
+    applying optional user spatial alignment (dx, dy, scale) before computing the change mask.
     """
     import torch
 
     target_size = (384, 384)
     a_rgb = cv2.resize(arr_a.astype(np.uint8), target_size, interpolation=cv2.INTER_AREA)
     b_rgb = cv2.resize(arr_b.astype(np.uint8), target_size, interpolation=cv2.INTER_AREA)
+
+    a_rgb = _apply_affine_alignment(a_rgb, offset_ax, offset_ay, scale_a)
+    b_rgb = _apply_affine_alignment(b_rgb, offset_bx, offset_by, scale_b)
 
     model, has_ckpt = _get_siamese_unet()
 

@@ -715,8 +715,14 @@ def analyze_siamese_unet(
     scene_b_id: Optional[str] = Query(None),
     source_b_url: Optional[str] = Query(None),
     bbox: Optional[str] = Query(None),
+    offset_ax: float = Query(0.0),
+    offset_ay: float = Query(0.0),
+    offset_bx: float = Query(0.0),
+    offset_by: float = Query(0.0),
+    scale_a: float = Query(1.0, gt=0.0),
+    scale_b: float = Query(1.0, gt=0.0),
 ):
-    """Run Siamese U-Net pixel-by-pixel overlap comparison between two user-selected scenes."""
+    """Run Siamese U-Net pixel-by-pixel overlap comparison between two user-selected & aligned scenes."""
     from backend.services.cv_lab import run_siamese_unet_comparison
 
     data_a = _load_scene_image_and_bands(year=year_a, scene_id=scene_a_id, source_url=source_a_url)
@@ -735,7 +741,17 @@ def analyze_siamese_unet(
         if loc_obj and loc_obj.bbox:
             parsed_bbox = loc_obj.bbox
 
-    return run_siamese_unet_comparison(data_a["arr"], data_b["arr"], bbox=parsed_bbox)
+    return run_siamese_unet_comparison(
+        data_a["arr"],
+        data_b["arr"],
+        bbox=parsed_bbox,
+        offset_ax=offset_ax,
+        offset_ay=offset_ay,
+        offset_bx=offset_bx,
+        offset_by=offset_by,
+        scale_a=scale_a,
+        scale_b=scale_b,
+    )
 
 
 @app.get("/api/imagery/tile")

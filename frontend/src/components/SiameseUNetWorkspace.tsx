@@ -1,7 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   GitCompare, Satellite, Cloud, Calendar, Database,
-  Sliders, Loader2, ArrowLeftRight, Sparkles, RefreshCw
+  Sliders, Loader2, ArrowLeftRight, Sparkles, RefreshCw, Move, RotateCcw
 } from 'lucide-react';
 import { LocationInfo, SatelliteScene } from '../types';
 
@@ -42,6 +42,19 @@ export const SiameseUNetWorkspace: React.FC<SiameseUNetWorkspaceProps> = ({
   const [maskStrength, setMaskStrength] = useState<number>(75);
   const [overlapSplit, setOverlapSplit] = useState<number>(50);
 
+  // Manual Co-Registration / Pan & Scale State for Left (A) or Right (B) image
+  const [moveTarget, setMoveTarget] = useState<'none' | 'A' | 'B'>('A');
+  const [offsetA, setOffsetA] = useState<{ x: number; y: number; scale: number }>({ x: 0, y: 0, scale: 1 });
+  const [offsetB, setOffsetB] = useState<{ x: number; y: number; scale: number }>({ x: 0, y: 0, scale: 1 });
+  const [dragDelta, setDragDelta] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  const wheelTimerRef = useRef<number | null>(null);
+  const offsetARef = useRef(offsetA);
+  const offsetBRef = useRef(offsetB);
+  offsetARef.current = offsetA;
+  offsetBRef.current = offsetB;
+
   const availableYears = useMemo(() => {
     return Array.from(new Set(scenes.map(s => s.year))).sort((a, b) => b - a);
   }, [scenes]);
@@ -73,7 +86,10 @@ export const SiameseUNetWorkspace: React.FC<SiameseUNetWorkspaceProps> = ({
     setYearFilter('all');
   }, [location.id, scenes]);
 
-  const runSiameseComparison = () => {
+  const runSiameseComparison = (
+    ovA = offsetA,
+    ovB = offsetB
+  ) => {
     if (!sceneA || !sceneB) return;
     setLoading(true);
     const params = new URLSearchParams({
@@ -82,6 +98,12 @@ export const SiameseUNetWorkspace: React.FC<SiameseUNetWorkspaceProps> = ({
       loc: location.id,
       scene_a_id: sceneA.id,
       scene_b_id: sceneB.id,
+      offset_ax: String(Math.round(ovA.x)),
+      offset_ay: String(Math.round(ovA.y)),
+      offset_bx: String(Math.round(ovB.x)),
+      offset_by: String(Math.round(ovB.y)),
+      scale_a: String(ovA.scale),
+      scale_b: String(ovB.scale),
     });
     if (sceneA.thumbnail_url?.startsWith('http')) params.set('source_a_url', sceneA.thumbnail_url);
     if (sceneB.thumbnail_url?.startsWith('http')) params.set('source_b_url', sceneB.thumbnail_url);
@@ -99,8 +121,87 @@ export const SiameseUNetWorkspace: React.FC<SiameseUNetWorkspaceProps> = ({
   };
 
   useEffect(() => {
-    runSiameseComparison();
+    setOffsetA({ x: 0, y: 0, scale: 1 });
+    setOffsetB({ x: 0, y: 0, scale: 1 });
+    runSiameseComparison({ x: 0, y: 0, scale: 1 }, { x: 0, y: 0, scale: 1 });
   }, [sceneA?.id, sceneB?.id, location.id]);
+
+  const handleResetAlignment = () => {
+    const zero = { x: 0, y: 0, scale: 1 };
+    setOffsetA(zero);
+    setOffsetB(zero);
+    setDragDelta({ x: 0, y: 0 });
+    runSiameseComparison(zero, zero);
+  };
+
+  const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (moveTarget === 'none') return;
+    dragStartRef.current = { x: e.clientX, y: e.clientY };
+    setDragDelta({ x: 0, y: 0 });
+  };
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!dragStartRef.current || moveTarget === 'none') return;
+    setDragDelta({
+      x: e.clientX - dragStartRef.current.x,
+      y: e.clientY - dragStartRef.current.y,
+    });
+  };
+
+  const handleMouseUp = () => {
+    if (!dragStartRef.current || moveTarget === 'none') return;
+    const dx = dragDelta.x;
+    const dy = dragDelta.y;
+    dragStartRef.current = null;
+    setDragDelta({ x: 0, y: 0 });
+    if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
+
+    if (moveTarget === 'A') {
+      const nextA = { ...offsetA, x: offsetA.x + dx, y: offsetA.y + dy };
+      setOffsetA(nextA);
+      runSiameseComparison(nextA, offsetB);
+    } else {
+      const nextB = { ...offsetB, x: offsetB.x + dx, y: offsetB.y + dy };
+      setOffsetB(nextB);
+      runSiameseComparison(offsetA, nextB);
+    }
+  };
+
+  // Mouse-wheel zoom on either side of the curtain bar (clamped 70% - 150%)
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const pct = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100;
+      const step = e.deltaY < 0 ? 0.08 : -0.08;
+      const freeScale = (v: number) => Math.round(Math.max(0.05, v) * 100) / 100;
+
+      let nextA = offsetARef.current;
+      let nextB = offsetBRef.current;
+
+      if (pct < overlapSplit) {
+        nextA = { ...nextA, scale: freeScale(nextA.scale + step) };
+        setOffsetA(nextA);
+      } else {
+        nextB = { ...nextB, scale: freeScale(nextB.scale + step) };
+        setOffsetB(nextB);
+      }
+
+      if (wheelTimerRef.current) window.clearTimeout(wheelTimerRef.current);
+      wheelTimerRef.current = window.setTimeout(() => {
+        runSiameseComparison(nextA, nextB);
+      }, 250);
+    };
+
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      if (wheelTimerRef.current) window.clearTimeout(wheelTimerRef.current);
+    };
+  }, [overlapSplit, sceneA?.id, sceneB?.id, location.id]);
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-y-auto p-6 max-w-7xl mx-auto space-y-5">
@@ -117,7 +218,7 @@ export const SiameseUNetWorkspace: React.FC<SiameseUNetWorkspaceProps> = ({
         </div>
 
         <button
-          onClick={runSiameseComparison}
+          onClick={() => runSiameseComparison()}
           disabled={loading || !sceneA || !sceneB}
           className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white text-xs font-mono font-bold shadow disabled:opacity-50"
         >
@@ -282,15 +383,69 @@ export const SiameseUNetWorkspace: React.FC<SiameseUNetWorkspaceProps> = ({
                 <span>Siamese U-Net Pixel Overlap & Change Mask</span>
                 {loading && <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-300" />}
               </span>
-              <span className="text-[10px] text-slate-400">
-                {result?.model_mode || 'SiameseUNet(base=32)'}
-              </span>
+
+              {/* Dynamic Drag Target Selector */}
+              <div className="flex items-center gap-1 bg-[#030612] p-1 rounded-lg border border-slate-800 text-[10px]">
+                <Move className="w-3 h-3 text-cyan-400 mx-1" />
+                <button
+                  type="button"
+                  onClick={() => setMoveTarget('A')}
+                  className={`px-2 py-0.5 rounded font-bold transition-all ${
+                    moveTarget === 'A' ? 'bg-cyan-500 text-slate-950' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Move Left (A)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMoveTarget('B')}
+                  className={`px-2 py-0.5 rounded font-bold transition-all ${
+                    moveTarget === 'B' ? 'bg-emerald-500 text-slate-950' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Move Right (B)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMoveTarget('none')}
+                  className={`px-2 py-0.5 rounded font-bold transition-all ${
+                    moveTarget === 'none' ? 'bg-slate-600 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Lock
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetAlignment}
+                  title="Reset spatial alignment"
+                  className="px-1.5 py-0.5 rounded text-slate-400 hover:text-amber-300"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                </button>
+              </div>
             </div>
 
-            <div className="relative h-80 w-full rounded-xl overflow-hidden bg-[#030612] border border-slate-800 select-none">
+            <div
+              ref={canvasRef}
+              onMouseDown={handleMouseDown}
+              onMouseMove={handleMouseMove}
+              onMouseUp={handleMouseUp}
+              onMouseLeave={handleMouseUp}
+              className={`relative h-80 w-full rounded-xl overflow-hidden bg-[#030612] border border-slate-800 select-none ${
+                moveTarget !== 'none' ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'
+              }`}
+            >
               {/* Base Layer: Epoch B (After) */}
               {result?.img_b_url && (
-                <img src={result.img_b_url} alt="Epoch B" className="absolute inset-0 w-full h-full object-cover" />
+                <img
+                  src={result.img_b_url}
+                  alt="Epoch B"
+                  draggable={false}
+                  className="absolute inset-0 w-full h-full object-cover"
+                  style={{
+                    transform: moveTarget === 'B' ? `translate(${dragDelta.x}px, ${dragDelta.y}px)` : undefined,
+                  }}
+                />
               )}
 
               {/* Curtain Layer: Epoch A (Before) */}
@@ -299,7 +454,15 @@ export const SiameseUNetWorkspace: React.FC<SiameseUNetWorkspaceProps> = ({
                   className="absolute inset-0 pointer-events-none"
                   style={{ clipPath: `inset(0 ${100 - overlapSplit}% 0 0)` }}
                 >
-                  <img src={result.img_a_url} alt="Epoch A" className="absolute inset-0 w-full h-full object-cover" />
+                  <img
+                    src={result.img_a_url}
+                    alt="Epoch A"
+                    draggable={false}
+                    className="absolute inset-0 w-full h-full object-cover"
+                    style={{
+                      transform: moveTarget === 'A' ? `translate(${dragDelta.x}px, ${dragDelta.y}px)` : undefined,
+                    }}
+                  />
                 </div>
               )}
 
@@ -308,6 +471,7 @@ export const SiameseUNetWorkspace: React.FC<SiameseUNetWorkspaceProps> = ({
                 <img
                   src={result.mask_url}
                   alt="Siamese U-Net Change Mask"
+                  draggable={false}
                   className="absolute inset-0 w-full h-full object-cover pointer-events-none transition-opacity"
                   style={{ opacity: maskStrength / 100 }}
                 />
@@ -324,20 +488,23 @@ export const SiameseUNetWorkspace: React.FC<SiameseUNetWorkspaceProps> = ({
               </div>
 
               {/* Epoch Labels */}
-              <div className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-[#040816]/90 border border-cyan-500/40 text-[10px] font-mono text-cyan-300 z-20">
-                A: {sceneA ? `${sceneA.mission} (${sceneA.year})` : '—'}
+              <div className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-[#040816]/90 border border-cyan-500/40 text-[10px] font-mono text-cyan-300 z-20 pointer-events-none">
+                A: {sceneA ? `${sceneA.mission} (${sceneA.year})` : '—'} • {Math.round(offsetA.scale * 100)}%
               </div>
-              <div className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded bg-[#040816]/90 border border-emerald-500/40 text-[10px] font-mono text-emerald-300 z-20">
-                B: {sceneB ? `${sceneB.mission} (${sceneB.year})` : '—'}
+              <div className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded bg-[#040816]/90 border border-emerald-500/40 text-[10px] font-mono text-emerald-300 z-20 pointer-events-none">
+                B: {sceneB ? `${sceneB.mission} (${sceneB.year})` : '—'} • {Math.round(offsetB.scale * 100)}%
+              </div>
+              <div className="absolute bottom-2 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded bg-[#040816]/85 border border-cyan-500/30 text-[10px] font-mono text-slate-300 z-20 pointer-events-none whitespace-nowrap">
+                {moveTarget !== 'none' ? `Drag to pan ${moveTarget} • ` : ''}Scroll on left/right of curtain for free-zoom
               </div>
             </div>
 
-            {/* Dual Sliders: Masking Color Strength + Before/After Overlap */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+            {/* Sliders: Mask Strength + Curtain Split + Scale A + Scale B */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
               <div className="p-2.5 rounded-lg bg-[#030612] border border-rose-500/30 space-y-1">
                 <div className="flex justify-between text-[11px] font-mono">
                   <span className="text-rose-300 font-bold flex items-center gap-1">
-                    <Sliders className="w-3 h-3" /> Masking Color Strength
+                    <Sliders className="w-3 h-3" /> Mask Strength
                   </span>
                   <span className="text-white font-bold">{maskStrength}%</span>
                 </div>
@@ -354,7 +521,7 @@ export const SiameseUNetWorkspace: React.FC<SiameseUNetWorkspaceProps> = ({
               <div className="p-2.5 rounded-lg bg-[#030612] border border-cyan-500/30 space-y-1">
                 <div className="flex justify-between text-[11px] font-mono">
                   <span className="text-cyan-300 font-bold flex items-center gap-1">
-                    <ArrowLeftRight className="w-3 h-3" /> Before / After Curtain
+                    <ArrowLeftRight className="w-3 h-3" /> Curtain Split
                   </span>
                   <span className="text-white font-bold">{overlapSplit}%</span>
                 </div>
@@ -365,6 +532,44 @@ export const SiameseUNetWorkspace: React.FC<SiameseUNetWorkspaceProps> = ({
                   value={overlapSplit}
                   onChange={(e) => setOverlapSplit(Number(e.target.value))}
                   className="w-full accent-cyan-400 cursor-pointer"
+                />
+              </div>
+
+              <div className="p-2.5 rounded-lg bg-[#030612] border border-cyan-500/30 space-y-1">
+                <div className="flex justify-between text-[11px] font-mono">
+                  <span className="text-cyan-300 font-bold">Zoom Left (A)</span>
+                  <span className="text-white font-bold">{Math.round(offsetA.scale * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={10}
+                  max={500}
+                  value={Math.min(500, Math.max(10, Math.round(offsetA.scale * 100)))}
+                  onChange={(e) => {
+                    const nextA = { ...offsetA, scale: Number(e.target.value) / 100 };
+                    setOffsetA(nextA);
+                    runSiameseComparison(nextA, offsetB);
+                  }}
+                  className="w-full accent-cyan-400 cursor-pointer"
+                />
+              </div>
+
+              <div className="p-2.5 rounded-lg bg-[#030612] border border-emerald-500/30 space-y-1">
+                <div className="flex justify-between text-[11px] font-mono">
+                  <span className="text-emerald-300 font-bold">Zoom Right (B)</span>
+                  <span className="text-white font-bold">{Math.round(offsetB.scale * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={10}
+                  max={500}
+                  value={Math.min(500, Math.max(10, Math.round(offsetB.scale * 100)))}
+                  onChange={(e) => {
+                    const nextB = { ...offsetB, scale: Number(e.target.value) / 100 };
+                    setOffsetB(nextB);
+                    runSiameseComparison(offsetA, nextB);
+                  }}
+                  className="w-full accent-emerald-400 cursor-pointer"
                 />
               </div>
             </div>
