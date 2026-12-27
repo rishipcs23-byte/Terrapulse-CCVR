@@ -674,6 +674,70 @@ def run_cv_pipeline_labs(
     return res
 
 
+@app.get("/api/analysis/resnet18-10class")
+def analyze_resnet18_10class(
+    year: int = Query(2024),
+    loc: str = Query("bengaluru"),
+    scene_id: Optional[str] = Query(None),
+    source_url: Optional[str] = Query(None),
+    bbox: Optional[str] = Query(None),
+):
+    """Classify the active satellite observation into 10 EuroSAT land-cover classes using ResNet-18."""
+    from backend.services.cv_lab import classify_image_resnet18_10class
+
+    data = _load_scene_image_and_bands(year=year, scene_id=scene_id, source_url=source_url)
+    parsed_bbox = None
+    if bbox:
+        try:
+            parts = [float(x) for x in bbox.split(",")]
+            if len(parts) == 4:
+                parsed_bbox = parts
+        except Exception:
+            pass
+    if parsed_bbox is None:
+        loc_obj = get_location_by_id(loc)
+        if loc_obj and loc_obj.bbox:
+            parsed_bbox = loc_obj.bbox
+
+    res = classify_image_resnet18_10class(data["arr"], bbox=parsed_bbox)
+    res["scene_id"] = scene_id
+    res["year"] = year
+    return res
+
+
+@app.get("/api/analysis/siamese-unet")
+def analyze_siamese_unet(
+    year_a: int = Query(2020),
+    year_b: int = Query(2024),
+    loc: str = Query("bengaluru"),
+    scene_a_id: Optional[str] = Query(None),
+    source_a_url: Optional[str] = Query(None),
+    scene_b_id: Optional[str] = Query(None),
+    source_b_url: Optional[str] = Query(None),
+    bbox: Optional[str] = Query(None),
+):
+    """Run Siamese U-Net pixel-by-pixel overlap comparison between two user-selected scenes."""
+    from backend.services.cv_lab import run_siamese_unet_comparison
+
+    data_a = _load_scene_image_and_bands(year=year_a, scene_id=scene_a_id, source_url=source_a_url)
+    data_b = _load_scene_image_and_bands(year=year_b, scene_id=scene_b_id, source_url=source_b_url)
+
+    parsed_bbox = None
+    if bbox:
+        try:
+            parts = [float(x) for x in bbox.split(",")]
+            if len(parts) == 4:
+                parsed_bbox = parts
+        except Exception:
+            pass
+    if parsed_bbox is None:
+        loc_obj = get_location_by_id(loc)
+        if loc_obj and loc_obj.bbox:
+            parsed_bbox = loc_obj.bbox
+
+    return run_siamese_unet_comparison(data_a["arr"], data_b["arr"], bbox=parsed_bbox)
+
+
 @app.get("/api/imagery/tile")
 def get_imagery_tile(
     mission: str = Query("LS05"),

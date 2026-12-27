@@ -8,6 +8,8 @@ export type NavSection =
   | 'indicators'
   | 'computervision'
   | 'computervision_live'
+  | 'resnet18_lulc'
+  | 'siamese_unet'
   | 'reports';
 
 export interface LocationInfo {

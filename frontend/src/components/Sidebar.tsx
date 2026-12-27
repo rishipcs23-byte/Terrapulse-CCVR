@@ -36,7 +36,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'indicators', label: '7. Environmental Indicators', icon: <Activity className="w-4 h-4" /> },
     { id: 'computervision', label: '8. Computer Vision', icon: <Cpu className="w-4 h-4" /> },
     { id: 'computervision_live', label: '9. Live Satellite CV Lab', icon: <Satellite className="w-4 h-4" /> },
-    { id: 'reports', label: '10. Reports & Exports', icon: <FileText className="w-4 h-4" /> },
+    { id: 'resnet18_lulc', label: '10. ResNet-18 10-Class', icon: <Layers className="w-4 h-4" /> },
+    { id: 'siamese_unet', label: '11. Siamese U-Net Lab', icon: <GitCompare className="w-4 h-4" /> },
+    { id: 'reports', label: '12. Reports & Exports', icon: <FileText className="w-4 h-4" /> },
   ];
 
   return (

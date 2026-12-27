@@ -10,6 +10,8 @@ import { ChangeDetectionWorkspace } from './components/workspaces/ChangeDetectio
 import { EnvironmentalIndicatorsWorkspace } from './components/workspaces/EnvironmentalIndicatorsWorkspace';
 import { CVTechnicalWorkspace } from './components/CVTechnicalWorkspace';
 import { CVLiveSatelliteWorkspace } from './components/CVLiveSatelliteWorkspace';
+import { ResNet18LandCoverWorkspace } from './components/ResNet18LandCoverWorkspace';
+import { SiameseUNetWorkspace } from './components/SiameseUNetWorkspace';
 import { ReportsWorkspace } from './components/ReportsWorkspace';
 import { InvestigationWorkspace } from './components/investigation/InvestigationWorkspace';
 import { NavSection } from './types';
@@ -188,6 +190,22 @@ const MainAppContent: React.FC = () => {
               scenes={scenes}
               selectedScene={selectedScene}
               changeData={changeData}
+            />
+          )}
+
+          {activeTab === 'resnet18_lulc' && (
+            <ResNet18LandCoverWorkspace
+              location={currentLocation}
+              scenes={scenes}
+              selectedScene={selectedScene}
+              selectedYear={selectedYear}
+            />
+          )}
+
+          {activeTab === 'siamese_unet' && (
+            <SiameseUNetWorkspace
+              location={currentLocation}
+              scenes={scenes}
             />
           )}
 
