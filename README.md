@@ -13,7 +13,12 @@
 
 ## 🚀 Quick Start (Local Run & Branches)
 
-### 1. Choose Your Branch
+**To start the project, just double-click `run_terrapulse.bat`** (or run `.\run_terrapulse.bat` in PowerShell). It will:
+1. Activate `terra1\GeoAgent\.venv\Scripts\python.exe`
+2. Start the FastAPI backend on `http://localhost:8000`
+3. Open `http://localhost:8000` in your browser
+
+### Switch Branches (Optional)
 - **All 12 Workspaces (ResNet-18 + Siamese U-Net)**:
   ```powershell
   git checkout saturday
@@ -22,12 +27,6 @@
   ```powershell
   git checkout rishi-monday
   ```
-
-### 2. Run Locally
-Double-click **`run_terrapulse.bat`** (or run `.\run_terrapulse.bat` in PowerShell). It will:
-1. Activate `terra1\GeoAgent\.venv\Scripts\python.exe`
-2. Start the FastAPI backend on `http://localhost:8000`
-3. Open `http://localhost:8000` in your browser
 
 > **Note:** If port `8000` is already in use, close the older terminal window or run on port `8001`:
 > ```powershell
