@@ -11,6 +11,37 @@
 
 ---
 
+## 🚀 Quick Start (Local Run & Branches)
+
+### 1. Choose Your Branch
+- **All 12 Workspaces (ResNet-18 + Siamese U-Net)**:
+  ```powershell
+  git checkout saturday
+  ```
+- **Backup / Internship Reports / GeoAgent Work**:
+  ```powershell
+  git checkout rishi-monday
+  ```
+
+### 2. Run Locally
+Double-click **`run_terrapulse.bat`** (or run `.\run_terrapulse.bat` in PowerShell). It will:
+1. Activate `terra1\GeoAgent\.venv\Scripts\python.exe`
+2. Start the FastAPI backend on `http://localhost:8000`
+3. Open `http://localhost:8000` in your browser
+
+> **Note:** If port `8000` is already in use, close the older terminal window or run on port `8001`:
+> ```powershell
+> $env:PYTHONPATH = (Get-Location).Path
+> .\terra1\GeoAgent\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8001
+> ```
+> If you switch branches and the UI looks outdated, rebuild the frontend bundle:
+> ```powershell
+> cd frontend; npx vite build; cd ..
+> ```
+> Then hard-refresh your browser (`Ctrl+Shift+R`).
+
+---
+
 ## 📌 Executive Summary & Architecture Tiers
 
 TerraPulse unifies rigorous computer vision engineering with empirical deep learning benchmarks and frontier predictive earth modeling.
